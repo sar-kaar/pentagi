@@ -196,6 +196,9 @@ func (t *terminal) ExecCommand(
 	detach bool,
 	timeout time.Duration,
 ) (string, error) {
+	if hostExecEnabled() {
+		return t.execHostCommand(ctx, cwd, command, detach, timeout)
+	}
 	containerName := PrimaryTerminalName(t.tenantPrefix, t.flowID)
 
 	cmd := docker.SandboxCommand(command)
@@ -255,6 +258,51 @@ func (t *terminal) ExecCommand(
 	}
 
 	return t.getExecResult(ctx, createResp.ID, timeout)
+}
+
+func (t *terminal) execHostCommand(ctx context.Context, cwd, command string, detach bool, timeout time.Duration) (string, error) {
+	if cwd == docker.WorkFolderPathInContainer {
+		cwd = ""
+	}
+	styledCommand := fmt.Sprintf("%s $ %s%s%s%s", cwd, ansiColorInputCmd, command, ansiColorReset, ansiLineTerminator)
+	if _, err := t.tlp.PutMsg(ctx, database.TermlogTypeStdin, styledCommand, t.containerID, t.taskID, t.subtaskID); err != nil {
+		return "", fmt.Errorf("failed to put terminal log (stdin): %w", err)
+	}
+	timeout = t.normalizeExecTimeout(timeout)
+	if !detach {
+		return t.getHostExecResult(ctx, cwd, command, timeout)
+	}
+	resultChan := make(chan execResult, 1)
+	go func() {
+		output, err := t.getHostExecResult(context.WithoutCancel(ctx), cwd, command, timeout)
+		resultChan <- execResult{output: output, err: err}
+	}()
+	select {
+	case result := <-resultChan:
+		return result.output, result.err
+	case <-time.After(defaultQuickCheckTimeout):
+		return fmt.Sprintf("Command started in background with timeout %s (still running)", timeout), nil
+	}
+}
+
+func (t *terminal) getHostExecResult(ctx context.Context, cwd, command string, timeout time.Duration) (string, error) {
+	result, err := runHostExec(ctx, command, cwd, timeout, nil)
+	if err != nil {
+		return "", err
+	}
+	styled := fmt.Sprintf("%s%s%s%s", ansiColorSystemMsg, result.Output, ansiColorReset, ansiLineTerminator)
+	if _, logErr := t.tlp.PutMsg(context.WithoutCancel(ctx), database.TermlogTypeStdout, styled, t.containerID, t.taskID, t.subtaskID); logErr != nil {
+		logrus.WithContext(ctx).WithError(logErr).Error("failed to put terminal log (stdout)")
+	}
+	output := result.Output
+	if output == "" {
+		output = "[no output]"
+	}
+	output = fmt.Sprintf("%s\n[exit code: %d]", output, result.ExitCode)
+	if result.TimedOut {
+		return output, fmt.Errorf("command execution timeout (%v). Partial output: %s", timeout, truncateString(result.Output, DefaultResultSizeLimit))
+	}
+	return output, nil
 }
 
 func (t *terminal) getExecResult(ctx context.Context, id string, timeout time.Duration) (string, error) {
@@ -428,6 +476,19 @@ func (t *terminal) ReadFile(ctx context.Context, flowID int64, path string) (str
 // content only as an intermediate step (e.g. EditFile, before reapplying a
 // diff and writing back) don't echo a spurious "cat" transcript entry.
 func (t *terminal) readFileFromContainer(ctx context.Context, flowID int64, path string) (string, error) {
+	if hostExecEnabled() {
+		result, err := runHostExec(ctx, "cat '"+strings.ReplaceAll(path, "'", "'\"'\"'")+"'", "", 180*time.Second, nil)
+		if err != nil {
+			return "", err
+		}
+		if result.TimedOut {
+			return "", fmt.Errorf("host file read timed out")
+		}
+		if result.ExitCode != 0 {
+			return "", fmt.Errorf("failed to read file: %s", result.Output)
+		}
+		return result.Output, nil
+	}
 	containerName := PrimaryTerminalName(t.tenantPrefix, flowID)
 
 	err := t.requireRunningContainer(ctx)
@@ -512,6 +573,20 @@ func (t *terminal) WriteFile(ctx context.Context, flowID int64, content string, 
 // overwriting it. It performs no terminal-log writes; WriteFile and EditFile
 // each log their own, differently-worded, success message.
 func (t *terminal) writeFileToContainer(ctx context.Context, flowID int64, path, content string) error {
+	if hostExecEnabled() {
+		command := "base64 -d > '" + strings.ReplaceAll(path, "'", "'\"'\"'") + "'"
+		result, err := runHostExec(ctx, command, "", 180*time.Second, []byte(content))
+		if err != nil {
+			return err
+		}
+		if result.TimedOut {
+			return fmt.Errorf("host file write timed out")
+		}
+		if result.ExitCode != 0 {
+			return fmt.Errorf("failed to write file: %s", result.Output)
+		}
+		return nil
+	}
 	containerName := PrimaryTerminalName(t.tenantPrefix, flowID)
 
 	err := t.requireRunningContainer(ctx)
@@ -607,6 +682,9 @@ func PrimaryTerminalName(tenantPrefix string, flowID int64) string {
 }
 
 func (t *terminal) IsAvailable() bool {
+	if hostExecEnabled() {
+		return true
+	}
 	return t.dockerClient != nil
 }
 

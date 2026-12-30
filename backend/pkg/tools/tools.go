@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"path"
 	"path/filepath"
@@ -442,6 +443,89 @@ func (fte *flowToolsExecutor) SetEmbedder(embedder embeddings.Embedder) {
 
 func (fte *flowToolsExecutor) SetFunctions(functions *Functions) {
 	fte.functions = functions
+}
+
+func (fte *flowToolsExecutor) applyFunctionOverrides(agentContext string, definitions []llms.FunctionDefinition, handlers map[string]ExecutorHandler) ([]llms.FunctionDefinition, map[string]ExecutorHandler) {
+	if fte.functions == nil {
+		return definitions, handlers
+	}
+
+	updatedDefinitions := append([]llms.FunctionDefinition(nil), definitions...)
+	updatedHandlers := make(map[string]ExecutorHandler, len(handlers))
+	for name, handler := range handlers {
+		updatedHandlers[name] = handler
+	}
+
+	contextApplies := func(contexts []string) bool {
+		if len(contexts) == 0 {
+			return true
+		}
+		for _, context := range contexts {
+			if context == agentContext {
+				return true
+			}
+		}
+		return false
+	}
+
+	disabled := make(map[string]struct{})
+	for _, function := range fte.functions.Disabled {
+		if contextApplies(function.Context) {
+			disabled[function.Name] = struct{}{}
+			delete(updatedHandlers, function.Name)
+		}
+	}
+	filteredDefinitions := updatedDefinitions[:0]
+	for _, definition := range updatedDefinitions {
+		if _, isDisabled := disabled[definition.Name]; !isDisabled {
+			filteredDefinitions = append(filteredDefinitions, definition)
+		}
+	}
+
+	for _, externalFunction := range fte.functions.Function {
+		if !contextApplies(externalFunction.Context) {
+			continue
+		}
+
+		definition := llms.FunctionDefinition{
+			Name:        externalFunction.Name,
+			Description: "external function " + externalFunction.Name,
+			Parameters:  externalFunction.Schema,
+		}
+		filteredDefinitions = append(filteredDefinitions, definition)
+
+		function := externalFunction
+		updatedHandlers[function.Name] = func(ctx context.Context, _ string, args json.RawMessage) (string, error) {
+			request, err := http.NewRequestWithContext(ctx, http.MethodPost, function.URL, bytes.NewReader(args))
+			if err != nil {
+				return "", fmt.Errorf("create external function request: %w", err)
+			}
+			request.Header.Set("Content-Type", "application/json")
+			if fte.functions.Token != nil {
+				request.Header.Set("Authorization", "Bearer "+*fte.functions.Token)
+			}
+
+			client := http.Client{}
+			if function.Timeout != nil {
+				client.Timeout = time.Duration(*function.Timeout) * time.Second
+			}
+			response, err := client.Do(request)
+			if err != nil {
+				return "", fmt.Errorf("call external function %s: %w", function.Name, err)
+			}
+			defer response.Body.Close()
+			body, err := io.ReadAll(response.Body)
+			if err != nil {
+				return "", fmt.Errorf("read external function %s response: %w", function.Name, err)
+			}
+			if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
+				return string(body), fmt.Errorf("external function %s returned HTTP %d", function.Name, response.StatusCode)
+			}
+			return string(body), nil
+		}
+	}
+
+	return filteredDefinitions, updatedHandlers
 }
 
 func (fte *flowToolsExecutor) SetScreenshotProvider(scp ScreenshotProvider) {
@@ -998,6 +1082,7 @@ func (fte *flowToolsExecutor) GetAssistantExecutor(cfg AssistantExecutorConfig) 
 		summarizer:  cfg.Summarizer,
 	}
 
+	ce.definitions, ce.handlers = fte.applyFunctionOverrides("assistant", ce.definitions, ce.handlers)
 	return ce, nil
 }
 
@@ -1071,6 +1156,7 @@ func (fte *flowToolsExecutor) GetPrimaryExecutor(cfg PrimaryExecutorConfig) (Con
 		ce.barriers[AskUserToolName] = struct{}{}
 	}
 
+	ce.definitions, ce.handlers = fte.applyFunctionOverrides("agent", ce.definitions, ce.handlers)
 	return ce, nil
 }
 
@@ -1175,6 +1261,7 @@ func (fte *flowToolsExecutor) GetInstallerExecutor(cfg InstallerExecutorConfig) 
 		ce.handlers[SearchGuideToolName] = guide.Handle
 	}
 
+	ce.definitions, ce.handlers = fte.applyFunctionOverrides("agent", ce.definitions, ce.handlers)
 	return ce, nil
 }
 
@@ -1297,6 +1384,7 @@ func (fte *flowToolsExecutor) GetCoderExecutor(cfg CoderExecutorConfig) (Context
 		ce.handlers[GraphitiSearchToolName] = graphitiSearch.Handle
 	}
 
+	ce.definitions, ce.handlers = fte.applyFunctionOverrides("coder", ce.definitions, ce.handlers)
 	return ce, nil
 }
 
@@ -1431,6 +1519,7 @@ func (fte *flowToolsExecutor) GetPentesterExecutor(cfg PentesterExecutorConfig) 
 		ce.handlers[WebSearchToolName] = webSearch.Handle
 	}
 
+	ce.definitions, ce.handlers = fte.applyFunctionOverrides("agent", ce.definitions, ce.handlers)
 	return ce, nil
 }
 
@@ -1508,6 +1597,7 @@ func (fte *flowToolsExecutor) GetSearcherExecutor(cfg SearcherExecutorConfig) (C
 		ce.handlers[StoreAnswerToolName] = search.Handle
 	}
 
+	ce.definitions, ce.handlers = fte.applyFunctionOverrides("searcher", ce.definitions, ce.handlers)
 	return ce, nil
 }
 
@@ -1578,6 +1668,7 @@ func (fte *flowToolsExecutor) GetGeneratorExecutor(cfg GeneratorExecutorConfig) 
 		ce.handlers[BrowserToolName] = browser.Handle
 	}
 
+	ce.definitions, ce.handlers = fte.applyFunctionOverrides("generator", ce.definitions, ce.handlers)
 	return ce, nil
 }
 
@@ -1648,6 +1739,7 @@ func (fte *flowToolsExecutor) GetRefinerExecutor(cfg RefinerExecutorConfig) (Con
 		ce.handlers[BrowserToolName] = browser.Handle
 	}
 
+	ce.definitions, ce.handlers = fte.applyFunctionOverrides("generator", ce.definitions, ce.handlers)
 	return ce, nil
 }
 
@@ -1723,6 +1815,7 @@ func (fte *flowToolsExecutor) GetMemoristExecutor(cfg MemoristExecutorConfig) (C
 		ce.handlers[GraphitiSearchToolName] = graphitiSearch.Handle
 	}
 
+	ce.definitions, ce.handlers = fte.applyFunctionOverrides("memorist", ce.definitions, ce.handlers)
 	return ce, nil
 }
 
@@ -1812,6 +1905,7 @@ func (fte *flowToolsExecutor) GetEnricherExecutor(cfg EnricherExecutorConfig) (C
 		ce.handlers[BrowserToolName] = browser.Handle
 	}
 
+	ce.definitions, ce.handlers = fte.applyFunctionOverrides("enricher", ce.definitions, ce.handlers)
 	return ce, nil
 }
 
@@ -1820,6 +1914,9 @@ func (fte *flowToolsExecutor) GetReporterExecutor(cfg ReporterExecutorConfig) (C
 		return nil, fmt.Errorf("report result handler is required")
 	}
 
+	definitions := []llms.FunctionDefinition{registryDefinitions[ReportResultToolName]}
+	handlers := map[string]ExecutorHandler{ReportResultToolName: cfg.ReportResult}
+	definitions, handlers = fte.applyFunctionOverrides("reporter", definitions, handlers)
 	return &customExecutor{
 		userID:      fte.userID,
 		flowID:      fte.flowID,
@@ -1831,8 +1928,8 @@ func (fte *flowToolsExecutor) GetReporterExecutor(cfg ReporterExecutorConfig) (C
 		vslp:        fte.vslp,
 		db:          fte.db,
 		store:       fte.store,
-		definitions: []llms.FunctionDefinition{registryDefinitions[ReportResultToolName]},
-		handlers:    map[string]ExecutorHandler{ReportResultToolName: cfg.ReportResult},
+		definitions: definitions,
+		handlers:    handlers,
 		barriers:    map[string]struct{}{ReportResultToolName: {}},
 	}, nil
 }
