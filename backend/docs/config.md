@@ -2088,7 +2088,7 @@ The agent supervision settings are used in `pkg/providers/providers.go` and `pkg
 
 These settings enable:
 - **Automatic supervision**: Mentor reviews execution patterns to detect loops and inefficiencies
-- **Graceful termination**: Reflector guides agents to proper completion when approaching limits
+- **Graceful termination**: At the limit the reflector gets a progress summary and up to 3 extra shutdown turns that accept finishing tools only; an agent that still does not finish leaves an explicit INCOMPLETE result
 - **Differentiated capabilities**: General agents have more autonomy for complex workflows
 - **Efficient execution**: Limited agents stay focused on their specific scope
 - **Strategic planning**: Automatic task decomposition for better execution quality

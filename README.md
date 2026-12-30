@@ -506,7 +506,7 @@ PentAGI includes sophisticated multi-layered agent supervision mechanisms to ens
 - **Differentiated by Agent Type**:
   - General agents (Assistant, Primary Agent, Pentester, Coder, Installer): `MAX_GENERAL_AGENT_TOOL_CALLS` (default: 100)
   - Limited agents (Searcher, Enricher, Memorist, Generator, Reporter, Adviser, Reflector, Planner): `MAX_LIMITED_AGENT_TOOL_CALLS` (default: 20)
-- **Graceful Termination**: Reflector guides agents to proper completion when approaching limits
+- **Graceful Termination**: At the limit the reflector asks the agent to report its progress in up to 3 extra turns that accept finishing tools only; otherwise an explicit INCOMPLETE result is recorded
 - **Resource Protection**: Ensures system stability and prevents resource exhaustion
 
 ### Reflector Integration (Always Active)

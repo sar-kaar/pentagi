@@ -324,6 +324,24 @@ func (stw *subtaskWorker) Run(ctx context.Context) error {
 		if errChainConsistency != nil {
 			err = errors.Join(err, errChainConsistency)
 		}
+
+		// An exhausted budget is an outcome, not a fault to wait on: keep what the
+		// agent reached as the result, so the refiner plans from it.
+		var incomplete *providers.AgentIncompleteError
+		if ctx.Err() == nil && errChainConsistency == nil && errors.As(err, &incomplete) {
+			logrus.WithContext(ctx).WithError(err).WithField("subtask_id", subtaskID).
+				Warn("subtask ended incomplete at the agent iteration limit")
+			if err := stw.SetResult(ctx, incomplete.Report()); err != nil {
+				stw.handleInterrupting(err)
+				return err
+			}
+			if err := stw.SetStatus(ctx, database.SubtaskStatusFailed); err != nil {
+				stw.handleInterrupting(err)
+				return fmt.Errorf("failed to set subtask %d status to failed: %w", subtaskID, err)
+			}
+			return nil
+		}
+
 		if errStatus := stw.SetStatus(ctx, database.SubtaskStatusWaiting); errStatus != nil {
 			stw.handleInterrupting(errStatus)
 		}

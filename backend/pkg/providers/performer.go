@@ -121,27 +121,33 @@ func (fp *flowProvider) performAgentChain(
 		}
 	}
 
+	// The agent works for maxCallsLimit iterations. The shutdown turns come on top
+	// of them and accept barrier calls only, so closing the chain neither takes
+	// turns from the work nor continues it.
 	for iteration := 0; ; iteration++ {
-		if iteration >= maxCallsLimit {
-			msg := fmt.Sprintf("agent chain exceeded maximum iterations (%d)", maxCallsLimit)
-			logger.WithField("iteration", iteration).Error(msg)
-			return fmt.Errorf("%w: %s", ErrAgentIterationLimit, msg)
+		if iteration >= maxCallsLimit+maxAgentShutdownIterations {
+			err := newAgentIncompleteError(maxCallsLimit, chain, nil)
+			logger.WithField("iteration", iteration).WithError(err).Error("agent did not close its chain in the shutdown turns")
+			return err
 		}
 
 		var result *callResult
-		if iteration >= maxCallsLimit-maxAgentShutdownIterations {
+		shuttingDown := iteration >= maxCallsLimit
+		if shuttingDown {
 			logger.WithFields(logrus.Fields{
 				"iteration": iteration,
 				"limit":     maxCallsLimit,
-			}).Warn("max tool calls limit will be reached soon, invoking reflector for graceful termination")
+			}).Warn("max tool calls limit reached, invoking reflector for graceful termination")
 
 			// Format reflector message for graceful termination
-			result = &callResult{
-				content: fmt.Sprintf(
-					"I can’t continue this multi-turn chain because I’m too close to the AI agent iteration limit (%d).",
-					maxCallsLimit,
-				),
+			content := fmt.Sprintf(
+				"I can’t continue this multi-turn chain because I reached the AI agent iteration limit (%d).",
+				maxCallsLimit,
+			)
+			if optAgentType != pconfig.OptionsTypeAssistant {
+				content = shutdownMessage(content, fp.getLastHumanMessage(chain), chain)
 			}
+			result = &callResult{content: content}
 		} else {
 			if summarizer != nil {
 				if compacted, done := compactChainForWindow(
@@ -191,6 +197,9 @@ func (fp *flowProvider) performAgentChain(
 						fields["execution"] = executionContext[:min(1000, len(executionContext))]
 					}
 					obs.LogErrorOrCancel(logger.WithFields(fields), err, "failed to perform reflector")
+					if shuttingDown && ctx.Err() == nil && errors.Is(err, ErrAgentModelCall) {
+						return newAgentIncompleteError(maxCallsLimit, chain, err)
+					}
 					return err
 				}
 			}
@@ -242,6 +251,20 @@ func (fp *flowProvider) performAgentChain(
 				chain = append(chain, toolResponseMessage(toolCall, fmt.Sprintf(
 					"The `%s` call did not run: `%s` in the same response had already ended this chain.",
 					funcName, stoppedBy,
+				)))
+				if err := storeToolStep(); err != nil {
+					obs.LogErrorOrCancel(logger, err, "failed to update msg chain")
+					return err
+				}
+				continue
+			}
+
+			if shuttingDown && !executor.IsBarrierFunction(funcName) {
+				logger.WithField("func_name", funcName).Warn("rejecting a work call made in the shutdown turns")
+				chain = append(chain, toolResponseMessage(toolCall, fmt.Sprintf(
+					"The `%s` call did not run: the iteration limit is reached and only these tools still work: %s. "+
+						"Report what is done and what remains.",
+					funcName, strings.Join(executor.GetBarrierToolNames(), ", "),
 				)))
 				if err := storeToolStep(); err != nil {
 					obs.LogErrorOrCancel(logger, err, "failed to update msg chain")
@@ -429,6 +452,17 @@ func (fp *flowProvider) execToolCall(
 				refusal := fmt.Sprintf("The `%s` call did not run: %s", funcName, err.Error())
 				detector.lastResponse = refusal
 				return refusal, nil
+			}
+
+			var incomplete *AgentIncompleteError
+			if ctx.Err() == nil && errors.As(err, &incomplete) {
+				// The delegated agent spent its budget. Correcting the arguments and
+				// running it again would repeat the same work, so its caller gets
+				// what was reached and decides how to go on.
+				logger.WithError(err).Warn("the delegated agent ended incomplete; handing its progress to the caller")
+				report := incomplete.Report()
+				detector.lastResponse = report
+				return report, nil
 			}
 
 			logger.WithError(err).Warn("failed to exec function")
