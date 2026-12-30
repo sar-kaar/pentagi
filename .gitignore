@@ -44,3 +44,6 @@ __pycache__/
 
 # OS
 Thumbs.db
+
+# local infra (contains SEARXNG_SECRET)
+docker-compose.override.yml
