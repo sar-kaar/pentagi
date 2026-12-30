@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +13,13 @@ import (
 	"strings"
 	"time"
 )
+
+// ErrInfraUnavailable marks a failure that is an infrastructure outage (the
+// host-exec gateway is down/unreachable), not a command or logic failure. It
+// lets the controller pause/surface "infra unavailable" instead of treating the
+// outage as a normal tool failure that triggers replanning and burns the
+// subtask budget writing "gateway down" (upstream reliability gap B2).
+var ErrInfraUnavailable = errors.New("host-exec infra unavailable")
 
 type hostExecRequest struct {
 	Command  string  `json:"command"`
@@ -56,12 +64,22 @@ func runHostExec(ctx context.Context, command, cwd string, timeout time.Duration
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := (&http.Client{}).Do(req)
 	if err != nil {
-		return hostExecResponse{}, fmt.Errorf("host exec request failed: %w", err)
+		// A transport-level failure (dial/connection refused, reset, DNS, TLS,
+		// timeout) means the gateway itself is unreachable - an infra outage, not
+		// a command failure. Tag it so callers can pause instead of replanning.
+		return hostExecResponse{}, fmt.Errorf("%w: host exec request failed: %v", ErrInfraUnavailable, err)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
 	if err != nil {
-		return hostExecResponse{}, err
+		return hostExecResponse{}, fmt.Errorf("%w: reading host exec response: %v", ErrInfraUnavailable, err)
+	}
+	// 502/503/504 from the gateway mean the upstream executor is down/overloaded -
+	// also an infra outage rather than a legitimate command result.
+	if resp.StatusCode == http.StatusBadGateway ||
+		resp.StatusCode == http.StatusServiceUnavailable ||
+		resp.StatusCode == http.StatusGatewayTimeout {
+		return hostExecResponse{}, fmt.Errorf("%w: gateway returned %s: %s", ErrInfraUnavailable, resp.Status, string(data))
 	}
 	if resp.StatusCode != http.StatusOK {
 		return hostExecResponse{}, fmt.Errorf("host exec gateway returned %s: %s", resp.Status, string(data))
