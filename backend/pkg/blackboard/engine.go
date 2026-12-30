@@ -52,7 +52,9 @@ type Reasoner interface {
 type CandidateFact struct {
 	Content   string
 	Target    string
-	GoalProof bool // the worker believes this proves the goal
+	GoalProof bool   // the worker believes this proves the goal
+	PoC       string // command that reproduces the finding (the verifier re-runs it)
+	SuccessIs string // optional substring that must appear in PoC output to count as proof
 }
 
 // WorkerResult is the outcome of one OODA act step on an intent.
