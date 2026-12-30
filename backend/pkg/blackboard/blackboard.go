@@ -230,6 +230,46 @@ func (s *Store) GoalReached(ctx context.Context, flowID int64) (bool, error) {
 	return ok, err
 }
 
+// ListFacts returns all facts for a flow, oldest first.
+func (s *Store) ListFacts(ctx context.Context, flowID int64) ([]Fact, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, flow_id, kind, content, evidence_digest, verified, confidence, created_by, created_at
+		 FROM bb_facts WHERE flow_id=$1 ORDER BY created_at ASC, id ASC`, flowID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Fact
+	for rows.Next() {
+		var f Fact
+		if err := rows.Scan(&f.ID, &f.FlowID, &f.Kind, &f.Content, &f.EvidenceDigest,
+			&f.Verified, &f.Confidence, &f.CreatedBy, &f.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
+// ListHints returns all hints for a flow, oldest first.
+func (s *Store) ListHints(ctx context.Context, flowID int64) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT content FROM bb_hints WHERE flow_id=$1 ORDER BY created_at ASC, id ASC`, flowID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var c string
+		if err := rows.Scan(&c); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
 func scanIntent(row *sql.Row) (Intent, error) {
 	var in Intent
 	err := row.Scan(&in.ID, &in.FlowID, &in.Status, &in.Hypothesis, &in.CapabilityTag,
