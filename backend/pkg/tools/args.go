@@ -54,8 +54,13 @@ type Browser struct {
 }
 
 type SubtaskInfo struct {
-	Title       string `json:"title" jsonschema:"required,title=Subtask title" jsonschema_description:"Engagement-log plan entry — short title of this subtask capturing its main goal as it appears in the engagement plan. Written in the engagement language declared by your system prompt."`
-	Description string `json:"description" jsonschema:"required,title=Subtask to complete" jsonschema_description:"Engagement-log plan entry — full description of this subtask (instructions, rules, requirements, success criteria) as it appears in the engagement plan. Written in the engagement language declared by your system prompt."`
+	Title       string      `json:"title" jsonschema:"required,title=Subtask title" jsonschema_description:"Engagement-log plan entry — short title of this subtask capturing its main goal as it appears in the engagement plan. Written in the engagement language declared by your system prompt."`
+	Description string      `json:"description" jsonschema:"required,title=Subtask to complete" jsonschema_description:"Engagement-log plan entry — full description of this subtask (instructions, rules, requirements, success criteria) as it appears in the engagement plan. Written in the engagement language declared by your system prompt."`
+	DependsOn   SubtaskRefs `json:"depends_on,omitempty" jsonschema:"title=Prerequisite subtasks" jsonschema_description:"1-based positions in this list of the subtasks whose results this subtask needs. Omit when it can run independently."`
+
+	// DependsOnIDs holds prerequisites that are already stored outside this
+	// plan. The system fills it in; models never see it.
+	DependsOnIDs []int64 `json:"-"`
 }
 
 type SubtaskList struct {
@@ -81,6 +86,7 @@ type SubtaskOperation struct {
 	AfterID     *int64               `json:"after_id,omitempty" jsonschema:"title=Insert after ID" jsonschema_description:"For add/reorder: insert after this subtask ID (null/0 = insert at beginning)"`
 	Title       string               `json:"title,omitempty" jsonschema:"title=New title" jsonschema_description:"Engagement-log plan entry — new subtask title (required for add, optional for modify). Written in the engagement language declared by your system prompt."`
 	Description string               `json:"description,omitempty" jsonschema:"title=New description" jsonschema_description:"Engagement-log plan entry — new subtask description (required for add, optional for modify). Written in the engagement language declared by your system prompt."`
+	DependsOn   SubtaskRefs          `json:"depends_on,omitempty" jsonschema:"title=Prerequisite subtask IDs" jsonschema_description:"For add/modify: IDs of existing subtasks whose results this subtask needs. Replaces the current prerequisites; an empty array clears them, omitting the field keeps them."`
 }
 
 type SubtaskInfoPatch struct {
@@ -429,8 +435,8 @@ func (sp SubtaskPatch) Validate() error {
 			if op.ID == nil {
 				return fmt.Errorf("operation %d: modify requires id", i)
 			}
-			if op.Title == "" && op.Description == "" {
-				return fmt.Errorf("operation %d: modify requires at least title or description", i)
+			if op.Title == "" && op.Description == "" && op.DependsOn == nil {
+				return fmt.Errorf("operation %d: modify requires at least title, description or depends_on", i)
 			}
 		case SubtaskOpReorder:
 			if op.ID == nil {

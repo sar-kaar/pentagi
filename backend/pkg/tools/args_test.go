@@ -283,7 +283,7 @@ func TestArgs_SubtaskPatch_NamesTheOperationItRefusesAndWhy(t *testing.T) {
 		{
 			name:    "modify without title or description",
 			ops:     []SubtaskOperation{{Op: SubtaskOpModify, ID: &id}},
-			wantErr: "operation 0: modify requires at least title or description",
+			wantErr: "operation 0: modify requires at least title, description or depends_on",
 		},
 		{
 			name: "reorder with id",

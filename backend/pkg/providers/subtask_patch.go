@@ -32,8 +32,9 @@ func applySubtaskOperations(
 		result = append(result, tools.SubtaskInfoPatch{
 			ID: st.ID,
 			SubtaskInfo: tools.SubtaskInfo{
-				Title:       st.Title,
-				Description: st.Description,
+				Title:        st.Title,
+				Description:  st.Description,
+				DependsOnIDs: st.DependsOn,
 			},
 		})
 	}
@@ -74,8 +75,8 @@ func applySubtaskOperations(
 				opLogger.Error(err.Error())
 				return nil, err
 			}
-			if op.Title == "" && op.Description == "" {
-				err := fmt.Errorf("operation %d: modify operation missing both title and description fields", i)
+			if op.Title == "" && op.Description == "" && op.DependsOn == nil {
+				err := fmt.Errorf("operation %d: modify operation missing title, description and depends_on fields", i)
 				opLogger.Error(err.Error())
 				return nil, err
 			}
@@ -93,6 +94,10 @@ func applySubtaskOperations(
 			if op.Description != "" {
 				result[idx].Description = op.Description
 				opLogger.WithField("new_description_len", len(op.Description)).Debug("updated subtask description")
+			}
+			if op.DependsOn != nil {
+				result[idx].DependsOnIDs = op.DependsOn
+				opLogger.WithField("depends_on", op.DependsOn).Debug("updated subtask dependencies")
 			}
 		}
 	}
@@ -137,8 +142,9 @@ func applySubtaskOperations(
 			newSubtask := tools.SubtaskInfoPatch{
 				ID: 0, // New subtasks don't have an ID yet
 				SubtaskInfo: tools.SubtaskInfo{
-					Title:       op.Title,
-					Description: op.Description,
+					Title:        op.Title,
+					Description:  op.Description,
+					DependsOnIDs: op.DependsOn,
 				},
 			}
 
@@ -196,14 +202,25 @@ func applySubtaskOperations(
 	return result, nil
 }
 
-// convertSubtaskInfoPatch removes the ID field from the subtasks info patches
+// convertSubtaskInfoPatch drops the subtask ids. The rows are recreated under
+// new ids, so dependencies between them become positions in the list, while
+// dependencies on subtasks outside it keep their ids.
 func convertSubtaskInfoPatch(subtasks []tools.SubtaskInfoPatch) []tools.SubtaskInfo {
+	idToIdx := buildIndexMap(subtasks)
 	result := make([]tools.SubtaskInfo, 0, len(subtasks))
 	for _, st := range subtasks {
-		result = append(result, tools.SubtaskInfo{
+		info := tools.SubtaskInfo{
 			Title:       st.Title,
 			Description: st.Description,
-		})
+		}
+		for _, id := range st.DependsOnIDs {
+			if idx, ok := idToIdx[id]; ok {
+				info.DependsOn = append(info.DependsOn, int64(idx+1))
+			} else {
+				info.DependsOnIDs = append(info.DependsOnIDs, id)
+			}
+		}
+		result = append(result, info)
 	}
 	return result
 }
@@ -282,6 +299,7 @@ func fixSubtaskPatch(planned []database.Subtask, patch tools.SubtaskPatch) tools
 				AfterID:     cleanID(op.AfterID),
 				Title:       op.Title,
 				Description: op.Description,
+				DependsOn:   op.DependsOn,
 			})
 		case tools.SubtaskOpRemove:
 			if isEmptyID(op.ID) || !isPlannedID(op.ID) {
@@ -293,6 +311,7 @@ func fixSubtaskPatch(planned []database.Subtask, patch tools.SubtaskPatch) tools
 				AfterID:     nil,
 				Title:       op.Title,
 				Description: op.Description,
+				DependsOn:   op.DependsOn,
 			})
 		case tools.SubtaskOpModify:
 			if isEmptyID(op.ID) || !isPlannedID(op.ID) {
@@ -306,6 +325,7 @@ func fixSubtaskPatch(planned []database.Subtask, patch tools.SubtaskPatch) tools
 					AfterID:     cleanID(op.AfterID),
 					Title:       op.Title,
 					Description: op.Description,
+					DependsOn:   op.DependsOn,
 				})
 			} else {
 				// Keep as MODIFY for existing IDs
@@ -316,6 +336,7 @@ func fixSubtaskPatch(planned []database.Subtask, patch tools.SubtaskPatch) tools
 					AfterID:     nil, // Modify doesn't change position
 					Title:       op.Title,
 					Description: op.Description,
+					DependsOn:   op.DependsOn,
 				})
 			}
 		case tools.SubtaskOpReorder:
@@ -328,6 +349,7 @@ func fixSubtaskPatch(planned []database.Subtask, patch tools.SubtaskPatch) tools
 				AfterID:     cleanID(op.AfterID),
 				Title:       op.Title,
 				Description: op.Description,
+				DependsOn:   op.DependsOn,
 			})
 		}
 	}

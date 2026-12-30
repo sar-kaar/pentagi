@@ -204,15 +204,17 @@ Instead of regenerating all subtasks, submit ONLY the changes needed using the "
 **Available Operations:**
 - `add`: Create a new subtask at a specific position
   - Requires: `title`, `description`
-  - Optional: `after_id` (insert after this subtask ID; null/0 = insert at beginning)
+  - Optional: `after_id` (insert after this subtask ID; null/0 = insert at beginning), `depends_on` (IDs of subtasks whose results it needs)
 - `remove`: Delete a subtask by ID
   - Requires: `id` (the subtask ID to remove)
-- `modify`: Update title and/or description of existing subtask
+- `modify`: Update title, description and/or dependencies of existing subtask
   - Requires: `id` (the subtask ID to modify)
-  - Optional: `title`, `description` (only provided fields are updated)
+  - Optional: `title`, `description`, `depends_on` (only provided fields are updated; `[]` clears dependencies)
 - `reorder`: Move a subtask to a different position
   - Requires: `id` (the subtask ID to move)
   - Optional: `after_id` (move after this subtask ID; null/0 = move to beginning)
+
+**Dependencies:** A subtask whose prerequisite failed is deferred behind independent work. Rework it, clear its `depends_on`, or remove it.
 
 **Task Completion:**
 To signal that the task is complete, remove all remaining planned subtasks.

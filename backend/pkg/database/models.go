@@ -1073,6 +1073,7 @@ type Subtask struct {
 	CreatedAt   sql.NullTime  `json:"created_at"`
 	UpdatedAt   sql.NullTime  `json:"updated_at"`
 	Context     string        `json:"context"`
+	DependsOn   []int64       `json:"depends_on"`
 }
 
 type Task struct {

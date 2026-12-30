@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 
@@ -88,19 +89,7 @@ func (stc *subtaskController) GenerateSubtasks(ctx context.Context) error {
 	}
 
 	// TODO: change it to insert subtasks in transaction
-	for _, info := range stc.withinCeiling(ctx, plan, 0) {
-		_, err := stc.taskCtx.DB.CreateSubtask(ctx, database.CreateSubtaskParams{
-			Status:      database.SubtaskStatusCreated,
-			TaskID:      stc.taskCtx.TaskID,
-			Title:       info.Title,
-			Description: info.Description,
-		})
-		if err != nil {
-			return fmt.Errorf("failed to create subtask for task %d: %w", stc.taskCtx.TaskID, err)
-		}
-	}
-
-	return nil
+	return providers.CreatePlannedSubtasks(ctx, stc.taskCtx.DB, stc.taskCtx.TaskID, stc.withinCeiling(ctx, plan, 0))
 }
 
 func (stc *subtaskController) withinCeiling(ctx context.Context, plan []tools.SubtaskInfo, held int) []tools.SubtaskInfo {
@@ -164,19 +153,7 @@ func (stc *subtaskController) RefineSubtasks(ctx context.Context) error {
 	stc.InvalidateSubtasks(subtaskIDs)
 
 	// TODO: change it to insert subtasks in transaction and union it with delete ones
-	for _, info := range plan {
-		_, err := stc.taskCtx.DB.CreateSubtask(ctx, database.CreateSubtaskParams{
-			Status:      database.SubtaskStatusCreated,
-			TaskID:      stc.taskCtx.TaskID,
-			Title:       info.Title,
-			Description: info.Description,
-		})
-		if err != nil {
-			return fmt.Errorf("failed to create subtask for task %d: %w", stc.taskCtx.TaskID, err)
-		}
-	}
-
-	return nil
+	return providers.CreatePlannedSubtasks(ctx, stc.taskCtx.DB, stc.taskCtx.TaskID, plan)
 }
 
 func (stc *subtaskController) PopSubtask(ctx context.Context, updater TaskUpdater) (SubtaskWorker, error) {
@@ -192,7 +169,10 @@ func (stc *subtaskController) PopSubtask(ctx context.Context, updater TaskUpdate
 		return nil, nil
 	}
 
-	stdb := subtasks[0]
+	stdb, err := stc.nextSubtask(ctx, subtasks)
+	if err != nil {
+		return nil, err
+	}
 	if st, ok := stc.subtasks[stdb.ID]; ok {
 		return st, nil
 	}
@@ -205,6 +185,48 @@ func (stc *subtaskController) PopSubtask(ctx context.Context, updater TaskUpdate
 	stc.subtasks[stdb.ID] = st
 
 	return st, nil
+}
+
+// nextSubtask picks the first planned subtask whose prerequisites finished. One
+// behind a failed prerequisite is deferred, not dropped: other work goes first
+// and refinement gets a chance to replan it, but if nothing else is left it
+// runs anyway, so dependencies can never strand a task.
+func (stc *subtaskController) nextSubtask(ctx context.Context, planned []database.Subtask) (database.Subtask, error) {
+	hasDependencies := false
+	for _, subtask := range planned {
+		// A waiting subtask has already started and must be resumed first.
+		if subtask.Status == database.SubtaskStatusWaiting {
+			return subtask, nil
+		}
+		hasDependencies = hasDependencies || len(subtask.DependsOn) > 0
+	}
+	if !hasDependencies {
+		return planned[0], nil
+	}
+
+	all, err := stc.taskCtx.DB.GetTaskSubtasks(ctx, stc.taskCtx.TaskID)
+	if err != nil {
+		return database.Subtask{}, fmt.Errorf("failed to get task %d subtasks: %w", stc.taskCtx.TaskID, err)
+	}
+	unfinished := make(map[int64]bool, len(all))
+	for _, subtask := range all {
+		unfinished[subtask.ID] = subtask.Status != database.SubtaskStatusFinished
+	}
+
+	for _, subtask := range planned {
+		if !slices.ContainsFunc(subtask.DependsOn, func(id int64) bool {
+			return id != subtask.ID && unfinished[id]
+		}) {
+			return subtask, nil
+		}
+	}
+
+	logrus.WithContext(ctx).WithFields(logrus.Fields{
+		"task_id":    stc.taskCtx.TaskID,
+		"subtask_id": planned[0].ID,
+		"depends_on": planned[0].DependsOn,
+	}).Warn("every planned subtask has an unfinished prerequisite, running the first one")
+	return planned[0], nil
 }
 
 func (stc *subtaskController) ListSubtasks(ctx context.Context) []SubtaskWorker {

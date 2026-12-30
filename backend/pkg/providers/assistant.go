@@ -672,18 +672,11 @@ func (ap *assistantProvider) patchAssistantFlowSubtasks(
 
 	// result contains only entries that were in patchableSubs (minus removed ones)
 	// plus any new entries from add operations — all safe to create unconditionally.
-	for _, info := range result {
-		if _, err := db.CreateSubtask(ctx, database.CreateSubtaskParams{
-			Status:      database.SubtaskStatusCreated,
-			TaskID:      taskID,
-			Title:       info.Title,
-			Description: info.Description,
-		}); err != nil {
-			return fmt.Errorf("failed to create subtask %q for task %d: %w", info.Title, taskID, err)
-		}
+	subtasksResult := convertSubtaskInfoPatch(result)
+	if err := CreatePlannedSubtasks(ctx, db, taskID, subtasksResult); err != nil {
+		return err
 	}
 
-	subtasksResult := convertSubtaskInfoPatch(result)
 	_, _ = ap.fp.putAgentLog(
 		ctx,
 		database.MsgchainTypeAssistant,
