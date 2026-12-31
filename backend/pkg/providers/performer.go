@@ -442,6 +442,18 @@ func (fp *flowProvider) execToolCall(
 				return "", err
 			}
 
+			if errors.Is(err, tools.ErrInfraUnavailable) {
+				// Infrastructure outage (the host-exec gateway is down/unreachable),
+				// not a logic or argument error. Do NOT hand it back to the agent as
+				// a tool result: that lets the run "fail" normally and the refiner
+				// replans an equivalent subtask, spinning gateway-recheck subtasks
+				// forever (observed across flows 1-3). Abort the chain and propagate
+				// so the flow HOLDS (Waiting) for the operator to restore infra. B2
+				// only tagged this error; this is what acts on it.
+				logger.WithError(err).Error("host-exec infrastructure unavailable; holding the flow for operator recovery")
+				return "", err
+			}
+
 			if errors.Is(err, tools.ErrFlowStateGuard) {
 				// Not an argument-format problem: the flow/task/subtask is in a state
 				// that makes this call impossible right now (task running, no plan

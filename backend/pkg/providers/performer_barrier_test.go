@@ -3,6 +3,7 @@ package providers
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"pentagi/pkg/providers/pconfig"
@@ -54,6 +55,7 @@ type batchExecutor struct {
 
 	ran       []string
 	onExecute func()
+	execErr   error // when set, Execute returns this after recording the call
 }
 
 func (e *batchExecutor) Tools() []llms.Tool {
@@ -74,6 +76,9 @@ func (e *batchExecutor) Execute(
 	e.ran = append(e.ran, name)
 	if e.onExecute != nil {
 		e.onExecute()
+	}
+	if e.execErr != nil {
+		return "", e.execErr
 	}
 
 	return "ok", nil
@@ -139,4 +144,16 @@ func TestPerformer_PerformAgentChain_RunsNothingAfterAStopInTheSameBatch(t *test
 
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Equal(t, []string{"terminal"}, executor.ran)
+}
+
+func TestPerformer_PerformAgentChain_HoldsOnInfraUnavailable(t *testing.T) {
+	fp, _, _ := newBatchFlow([]string{"terminal", "terminal"})
+	executor := &batchExecutor{execErr: fmt.Errorf("%w: gateway 172.17.0.1:8765 down", tools.ErrInfraUnavailable)}
+
+	err := fp.performAgentChain(context.Background(), pconfig.OptionsTypePentester, 1, nil, nil, nil, executor, nil)
+
+	// The infra outage must abort the chain and propagate, NOT be handed back to
+	// the agent as a tool result (which would let the run fail and replan).
+	require.ErrorIs(t, err, tools.ErrInfraUnavailable)
+	assert.Equal(t, []string{"terminal"}, executor.ran, "chain must stop at the first infra-unavailable call")
 }
