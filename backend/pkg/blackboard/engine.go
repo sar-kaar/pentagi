@@ -25,6 +25,10 @@ type Board interface {
 	RecordExperience(ctx context.Context, capability, objectiveKey string, verified bool, utilityDelta float64) error
 	// ExperienceDeadEnd reports an objective tried deadEndTrials+ times, never verified.
 	ExperienceDeadEnd(ctx context.Context, capability, objectiveKey string, deadEndTrials int) (bool, error)
+	// RecordSkill stores a verified PoC as a reusable technique (H2).
+	RecordSkill(ctx context.Context, capability, poc, successIs string) error
+	// ListSkills returns the most-used techniques to seed the planner (H2).
+	ListSkills(ctx context.Context, limit int) ([]Skill, error)
 }
 
 // ScopeChecker is the PERMANENT authorization gate. It decides whether a target
@@ -89,6 +93,7 @@ type EngineConfig struct {
 	RewardVerify  float64       // utility delta for a verified result
 	PenaltyDead   float64       // utility delta (negative) for a dead end
 	DeadEndTrials int           // cross-flow failures before an objective is skipped (H1)
+	SkillHints    int           // how many known techniques to feed the planner (H2)
 }
 
 func (c *EngineConfig) withDefaults() {
@@ -109,6 +114,9 @@ func (c *EngineConfig) withDefaults() {
 	}
 	if c.DeadEndTrials == 0 {
 		c.DeadEndTrials = 3
+	}
+	if c.SkillHints == 0 {
+		c.SkillHints = 10
 	}
 }
 
@@ -205,6 +213,12 @@ func (e *Engine) reasonOnce(ctx context.Context, flowID int64) error {
 	if err != nil {
 		return err
 	}
+	// H2: feed the planner known-working techniques so proven methods are reused.
+	if skills, serr := e.board.ListSkills(ctx, e.cfg.SkillHints); serr == nil {
+		for _, sk := range skills {
+			hints = append(hints, "known technique ("+sk.Capability+"): "+sk.PoC)
+		}
+	}
 	proposals, err := e.reason.Propose(ctx, flowID, facts, hints)
 	if err != nil {
 		return err
@@ -286,6 +300,12 @@ func (e *Engine) runIntent(ctx context.Context, flowID int64, intent Intent, w W
 			anyVerified = true
 			if err := e.board.VerifyFact(ctx, id, digest, conf); err != nil {
 				return err
+			}
+			// H2: a verified candidate with a PoC becomes a reusable skill.
+			if c.PoC != "" {
+				if serr := e.board.RecordSkill(ctx, w.Capability(), c.PoC, c.SuccessIs); serr != nil {
+					e.log.WithError(serr).Warn("blackboard: failed to record skill")
+				}
 			}
 		}
 	}

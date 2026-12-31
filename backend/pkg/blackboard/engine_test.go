@@ -15,6 +15,7 @@ type fakeBoard struct {
 	nextID  int64
 	lease   string
 	exp     map[string]*ExperienceStat
+	skills  []Skill
 }
 
 func (b *fakeBoard) id() int64 { b.nextID++; return b.nextID }
@@ -112,6 +113,26 @@ func (b *fakeBoard) ExperienceDeadEnd(_ context.Context, capability, key string,
 		return false, nil
 	}
 	return st.Trials >= int64(deadEndTrials) && st.Wins == 0, nil
+}
+func (b *fakeBoard) RecordSkill(_ context.Context, capability, poc, successIs string) error {
+	if poc == "" {
+		return nil
+	}
+	sig := SkillSignature(poc)
+	for i := range b.skills {
+		if b.skills[i].Capability == capability && b.skills[i].Signature == sig {
+			b.skills[i].Uses++
+			return nil
+		}
+	}
+	b.skills = append(b.skills, Skill{Capability: capability, Signature: sig, PoC: poc, SuccessIs: successIs, Uses: 1})
+	return nil
+}
+func (b *fakeBoard) ListSkills(_ context.Context, limit int) ([]Skill, error) {
+	if limit > 0 && len(b.skills) > limit {
+		return b.skills[:limit], nil
+	}
+	return b.skills, nil
 }
 
 // allowlist scope gate
@@ -275,5 +296,70 @@ func TestExperienceDeadEndSkipsProposal(t *testing.T) {
 	}
 	if len(b.intents) != 0 {
 		t.Fatalf("known dead-end objective must not be admitted, got %d intents", len(b.intents))
+	}
+}
+
+// pocWorker returns a candidate carrying a PoC so the engine can mint a skill.
+type pocWorker struct{ target, poc string }
+
+func (w pocWorker) Capability() string { return "recon" }
+func (w pocWorker) Execute(_ context.Context, _ Intent, _ []Fact) (WorkerResult, error) {
+	return WorkerResult{Candidates: []CandidateFact{{
+		Content: "found", Target: w.target, GoalProof: true, PoC: w.poc, SuccessIs: "ok",
+	}}}, nil
+}
+
+// capturingReasoner records the hints it was given and proposes one intent once.
+type capturingReasoner struct {
+	seenHints []string
+	proposed  bool
+	target    string
+}
+
+func (r *capturingReasoner) Propose(_ context.Context, _ int64, _ []Fact, hints []string) ([]ProposedIntent, error) {
+	r.seenHints = append(r.seenHints, hints...)
+	if r.proposed {
+		return nil, nil
+	}
+	r.proposed = true
+	return []ProposedIntent{{Hypothesis: "probe", CapabilityTag: "recon", Target: r.target}}, nil
+}
+
+func TestVerifiedPoCBecomesSkill(t *testing.T) {
+	b := &fakeBoard{}
+	e := NewEngine(b, fakeScope{map[string]bool{"lab.local": true}},
+		&fakeReasoner{target: "lab.local"}, fakeVerifier{ok: true},
+		[]Worker{pocWorker{target: "lab.local", poc: "curl -s http://lab.local | grep ok"}},
+		EngineConfig{MaxCycles: 5}, nil)
+	if err := e.Bootstrap(context.Background(), 1, "lab.local", "get shell"); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	if _, err := e.Run(context.Background(), 1); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if len(b.skills) != 1 || b.skills[0].PoC == "" || b.skills[0].Uses != 1 {
+		t.Fatalf("expected one recorded skill, got %+v", b.skills)
+	}
+}
+
+func TestKnownSkillsFeedThePlanner(t *testing.T) {
+	b := &fakeBoard{skills: []Skill{{Capability: "recon", Signature: "s", PoC: "nmap -p22 lab.local", Uses: 3}}}
+	cr := &capturingReasoner{target: "lab.local"}
+	e := NewEngine(b, fakeScope{map[string]bool{"lab.local": true}},
+		cr, fakeVerifier{ok: false}, // unverified so the loop iterates and keeps planning
+		[]Worker{fakeWorker{goalTarget: "lab.local"}},
+		EngineConfig{MaxCycles: 2}, nil)
+	if err := e.Bootstrap(context.Background(), 1, "lab.local", "get shell"); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	_, _ = e.Run(context.Background(), 1)
+	found := false
+	for _, h := range cr.seenHints {
+		if strings.Contains(h, "nmap -p22 lab.local") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("planner was not fed the known skill as a hint; hints=%v", cr.seenHints)
 	}
 }
