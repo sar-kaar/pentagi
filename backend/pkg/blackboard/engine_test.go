@@ -14,6 +14,7 @@ type fakeBoard struct {
 	intents []*Intent
 	nextID  int64
 	lease   string
+	exp     map[string]*ExperienceStat
 }
 
 func (b *fakeBoard) id() int64 { b.nextID++; return b.nextID }
@@ -80,7 +81,38 @@ func (b *fakeBoard) AcquireReasonLease(_ context.Context, _ int64, holder string
 	b.lease = holder
 	return true, nil
 }
-func (b *fakeBoard) ReleaseReasonLease(_ context.Context, _ int64, _ string) error { b.lease = ""; return nil }
+func (b *fakeBoard) ReleaseReasonLease(_ context.Context, _ int64, _ string) error {
+	b.lease = ""
+	return nil
+}
+
+func (b *fakeBoard) RecordExperience(_ context.Context, capability, key string, verified bool, delta float64) error {
+	if b.exp == nil {
+		b.exp = map[string]*ExperienceStat{}
+	}
+	k := capability + "|" + key
+	st := b.exp[k]
+	if st == nil {
+		st = &ExperienceStat{}
+		b.exp[k] = st
+	}
+	st.Trials++
+	if verified {
+		st.Wins++
+	}
+	st.Utility += delta
+	return nil
+}
+func (b *fakeBoard) ExperienceDeadEnd(_ context.Context, capability, key string, deadEndTrials int) (bool, error) {
+	if b.exp == nil {
+		return false, nil
+	}
+	st := b.exp[capability+"|"+key]
+	if st == nil {
+		return false, nil
+	}
+	return st.Trials >= int64(deadEndTrials) && st.Wins == 0, nil
+}
 
 // allowlist scope gate
 type fakeScope struct{ allow map[string]bool }
@@ -206,5 +238,42 @@ func TestUnverifiedCandidateEarnsNoReward(t *testing.T) {
 	}
 	if len(b.intents) != 1 || b.intents[0].Utility >= 0 {
 		t.Fatalf("unverified result must not earn positive utility, got %+v", b.intents)
+	}
+}
+
+func TestExperienceRecordedOnVerifiedConclude(t *testing.T) {
+	b := &fakeBoard{}
+	e := newEngine(t, b, []string{"lab.local"}, "lab.local", "lab.local", true)
+	if err := e.Bootstrap(context.Background(), 1, "lab.local", "get shell"); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	if _, err := e.Run(context.Background(), 1); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	st := b.exp["recon|"+ObjectiveKey("probe")]
+	if st == nil || st.Trials != 1 || st.Wins != 1 || st.Utility <= 0 {
+		t.Fatalf("expected one verified experience win for the objective, got %+v", st)
+	}
+}
+
+func TestExperienceDeadEndSkipsProposal(t *testing.T) {
+	b := &fakeBoard{exp: map[string]*ExperienceStat{
+		// "probe" has dead-ended 3 times across prior flows and never verified.
+		"recon|" + ObjectiveKey("probe"): {Trials: 3, Wins: 0, Utility: -3},
+	}}
+	// verifier=true, but the proposal must be skipped before it is ever admitted.
+	e := newEngine(t, b, []string{"lab.local"}, "lab.local", "lab.local", true)
+	if err := e.Bootstrap(context.Background(), 1, "lab.local", "get shell"); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	reached, err := e.Run(context.Background(), 1)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if reached {
+		t.Fatal("goal must not be reached: the only objective is a known dead end")
+	}
+	if len(b.intents) != 0 {
+		t.Fatalf("known dead-end objective must not be admitted, got %d intents", len(b.intents))
 	}
 }

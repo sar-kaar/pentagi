@@ -78,11 +78,13 @@ func TestLiveEngineOnPostgres(t *testing.T) {
 	}
 
 	// Clean any rows from a prior run of this flow, and clean up on exit.
+	expKey := ObjectiveKey("probe 127.0.0.1 reachable")
 	cleanup := func() {
 		_, _ = db.ExecContext(context.Background(), `DELETE FROM bb_reason_lease WHERE flow_id=$1`, flowID)
 		_, _ = db.ExecContext(context.Background(), `DELETE FROM bb_intents WHERE flow_id=$1`, flowID)
 		_, _ = db.ExecContext(context.Background(), `DELETE FROM bb_facts WHERE flow_id=$1`, flowID)
 		_, _ = db.ExecContext(context.Background(), `DELETE FROM bb_hints WHERE flow_id=$1`, flowID)
+		_, _ = db.ExecContext(context.Background(), `DELETE FROM bb_experience WHERE capability='recon' AND objective_key=$1`, expKey)
 	}
 	cleanup()
 	defer cleanup()
@@ -121,5 +123,16 @@ func TestLiveEngineOnPostgres(t *testing.T) {
 	if concluded == 0 {
 		t.Fatal("expected a concluded intent with reward persisted")
 	}
-	t.Logf("live engine OK: verified_goals=%d concluded_intents=%d", verifiedGoals, concluded)
+
+	// H1: the verified outcome must have folded into cross-flow experience memory.
+	var trials, wins int64
+	if err := db.QueryRowContext(ctx,
+		`SELECT trials, wins FROM bb_experience WHERE capability='recon' AND objective_key=$1`, expKey).Scan(&trials, &wins); err != nil {
+		t.Fatalf("expected a bb_experience row for the objective: %v", err)
+	}
+	if trials < 1 || wins < 1 {
+		t.Fatalf("expected experience trials>=1 wins>=1, got trials=%d wins=%d", trials, wins)
+	}
+	t.Logf("live engine OK: verified_goals=%d concluded_intents=%d experience(trials=%d wins=%d)",
+		verifiedGoals, concluded, trials, wins)
 }

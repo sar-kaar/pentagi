@@ -21,6 +21,10 @@ type Board interface {
 	ListHints(ctx context.Context, flowID int64) ([]string, error)
 	AcquireReasonLease(ctx context.Context, flowID int64, holder string, ttl time.Duration) (bool, error)
 	ReleaseReasonLease(ctx context.Context, flowID int64, holder string) error
+	// RecordExperience folds one intent outcome into cross-flow memory (H1).
+	RecordExperience(ctx context.Context, capability, objectiveKey string, verified bool, utilityDelta float64) error
+	// ExperienceDeadEnd reports an objective tried deadEndTrials+ times, never verified.
+	ExperienceDeadEnd(ctx context.Context, capability, objectiveKey string, deadEndTrials int) (bool, error)
 }
 
 // ScopeChecker is the PERMANENT authorization gate. It decides whether a target
@@ -79,11 +83,12 @@ type Verifier interface {
 
 // EngineConfig tunes the loop.
 type EngineConfig struct {
-	WorkerID     string
-	ReasonTTL    time.Duration // reason-lease hold time
-	MaxCycles    int           // safety bound on loop iterations
-	RewardVerify float64       // utility delta for a verified result
-	PenaltyDead  float64       // utility delta (negative) for a dead end
+	WorkerID      string
+	ReasonTTL     time.Duration // reason-lease hold time
+	MaxCycles     int           // safety bound on loop iterations
+	RewardVerify  float64       // utility delta for a verified result
+	PenaltyDead   float64       // utility delta (negative) for a dead end
+	DeadEndTrials int           // cross-flow failures before an objective is skipped (H1)
 }
 
 func (c *EngineConfig) withDefaults() {
@@ -101,6 +106,9 @@ func (c *EngineConfig) withDefaults() {
 	}
 	if c.PenaltyDead == 0 {
 		c.PenaltyDead = -1
+	}
+	if c.DeadEndTrials == 0 {
+		c.DeadEndTrials = 3
 	}
 }
 
@@ -209,6 +217,13 @@ func (e *Engine) reasonOnce(ctx context.Context, flowID int64) error {
 				Warn("blackboard: dropped out-of-scope intent proposal")
 			continue
 		}
+		// H1: skip objectives that repeatedly dead-ended across flows.
+		key := ObjectiveKey(p.Hypothesis)
+		if dead, derr := e.board.ExperienceDeadEnd(ctx, p.CapabilityTag, key, e.cfg.DeadEndTrials); derr == nil && dead {
+			e.log.WithField("hypothesis", p.Hypothesis).
+				Info("blackboard: skipped known dead-end objective (experience memory)")
+			continue
+		}
 		if _, err := e.board.AddIntent(ctx, Intent{
 			FlowID: flowID, Hypothesis: p.Hypothesis, CapabilityTag: p.CapabilityTag,
 		}, p.SourceFactIDs); err != nil {
@@ -240,7 +255,10 @@ func (e *Engine) runIntent(ctx context.Context, flowID int64, intent Intent, w W
 	res, err := w.Execute(ctx, intent, facts)
 	if err != nil {
 		// Execution error is a dead end for this intent, not a verified disproof.
-		return e.board.Conclude(ctx, intent.ID, true, e.cfg.PenaltyDead)
+		if cerr := e.board.Conclude(ctx, intent.ID, true, e.cfg.PenaltyDead); cerr != nil {
+			return cerr
+		}
+		return e.board.RecordExperience(ctx, intent.CapabilityTag, ObjectiveKey(intent.Hypothesis), false, e.cfg.PenaltyDead)
 	}
 
 	anyVerified := false
@@ -274,8 +292,15 @@ func (e *Engine) runIntent(ctx context.Context, flowID int64, intent Intent, w W
 
 	// Reward: a verified result raises the intent's utility (self-evolving
 	// signal); a dead end lowers it. Only verified facts earn positive reward.
+	key := ObjectiveKey(intent.Hypothesis)
 	if anyVerified {
-		return e.board.Conclude(ctx, intent.ID, false, e.cfg.RewardVerify)
+		if cerr := e.board.Conclude(ctx, intent.ID, false, e.cfg.RewardVerify); cerr != nil {
+			return cerr
+		}
+		return e.board.RecordExperience(ctx, intent.CapabilityTag, key, true, e.cfg.RewardVerify)
 	}
-	return e.board.Conclude(ctx, intent.ID, true, e.cfg.PenaltyDead)
+	if cerr := e.board.Conclude(ctx, intent.ID, true, e.cfg.PenaltyDead); cerr != nil {
+		return cerr
+	}
+	return e.board.RecordExperience(ctx, intent.CapabilityTag, key, false, e.cfg.PenaltyDead)
 }
