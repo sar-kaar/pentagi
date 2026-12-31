@@ -90,3 +90,27 @@ func runHostExec(ctx context.Context, command, cwd string, timeout time.Duration
 	}
 	return result, nil
 }
+
+// HostExecResult is the exported outcome of a host-exec command, for callers
+// outside this package (the blackboard engine's PoC verifier re-runs commands
+// on the Kali host through this).
+type HostExecResult struct {
+	Output   string
+	ExitCode int
+	TimedOut bool
+}
+
+// HostExecEnabled reports whether host execution is turned on.
+func HostExecEnabled() bool { return hostExecEnabled() }
+
+// HostExec runs a command on the Kali host via the host-exec gateway and returns
+// its result. It is the exported entry point the blackboard verifier uses to
+// re-run a PoC from clean state. An ErrInfraUnavailable error means the gateway
+// is down (not a command failure).
+func HostExec(ctx context.Context, command, cwd string, timeout time.Duration) (HostExecResult, error) {
+	resp, err := runHostExec(ctx, command, cwd, timeout, nil)
+	if err != nil {
+		return HostExecResult{}, err
+	}
+	return HostExecResult{Output: resp.Output, ExitCode: resp.ExitCode, TimedOut: resp.TimedOut}, nil
+}

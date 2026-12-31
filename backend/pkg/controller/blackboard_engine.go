@@ -1,0 +1,224 @@
+package controller
+
+import (
+	"context"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"pentagi/pkg/blackboard"
+	"pentagi/pkg/tools"
+)
+
+// This file wires the blackboard state-space engine (pkg/blackboard) to PentAGI's
+// runtime. It is inert unless PENTAGI_ENGINE=blackboard AND a raw *sql.DB was
+// threaded to the controller. When active it runs in SHADOW: a per-flow goroutine
+// that searches the bb_* graph and runs PoCs on the Kali host through host-exec,
+// WITHOUT touching the live task/subtask queue. The authorization gate is
+// mandatory and never disabled - only the scope CONTENT (allow/deny) is config.
+
+// engineScopeFromEnv builds the permanent authorization gate from env. An empty
+// allow list authorizes nothing (default-deny). Deny always wins. The scope can
+// never be turned off; only its content is configurable.
+func engineScopeFromEnv() *blackboard.ConfigScope {
+	return blackboard.NewConfigScope(
+		splitList(os.Getenv("PENTAGI_SCOPE_ALLOW")),
+		splitList(os.Getenv("PENTAGI_SCOPE_DENY")),
+	)
+}
+
+func splitList(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// hostExecRunner adapts the Kali host-exec gateway to a blackboard command
+// Runner (used by both the recon worker and the PoC verifier).
+func hostExecRunner(timeout time.Duration) blackboard.Runner {
+	return func(ctx context.Context, command string) blackboard.RunResult {
+		res, err := tools.HostExec(ctx, command, "", timeout)
+		return blackboard.RunResult{Stdout: res.Output, ExitCode: res.ExitCode, Err: err}
+	}
+}
+
+// planStep is one reconnaissance move the shadow reasoner can propose. Command is
+// the PoC the worker runs and the verifier re-runs from clean state; SuccessIs is
+// the substring that must appear for it to count as proof.
+type planStep struct {
+	Hypothesis string
+	Capability string
+	Target     string
+	Command    string
+	SuccessIs  string
+	GoalProof  bool
+}
+
+// shadowReasoner is the Phase-2 bootstrap planner: deterministic, bounded, and
+// idempotent. It proposes each plan step at most once. It proves the full loop
+// (reason -> claim -> act -> verify -> reward -> goal) against an in-scope lab
+// target without an LLM in the loop. TODO(phase3): replace with the PentAGI
+// planner (Generator/Refiner) producing ProposedIntent[] from facts+hints.
+type shadowReasoner struct {
+	mu       sync.Mutex
+	steps    []planStep
+	proposed map[string]bool
+}
+
+func newShadowReasoner(steps []planStep) *shadowReasoner {
+	return &shadowReasoner{steps: steps, proposed: map[string]bool{}}
+}
+
+func (r *shadowReasoner) Propose(
+	ctx context.Context, flowID int64, facts []blackboard.Fact, hints []string,
+) ([]blackboard.ProposedIntent, error) {
+	// Only start proposing once the origin fact exists.
+	hasOrigin := false
+	for _, f := range facts {
+		if f.Kind == blackboard.KindOrigin {
+			hasOrigin = true
+			break
+		}
+	}
+	if !hasOrigin {
+		return nil, nil
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []blackboard.ProposedIntent
+	for _, s := range r.steps {
+		if r.proposed[s.Hypothesis] {
+			continue
+		}
+		r.proposed[s.Hypothesis] = true
+		out = append(out, blackboard.ProposedIntent{
+			Hypothesis:    s.Hypothesis,
+			CapabilityTag: s.Capability,
+			Target:        s.Target,
+		})
+	}
+	return out, nil
+}
+
+// shadowWorker runs one plan step's command on the Kali host and returns it as a
+// candidate fact carrying its PoC so the verifier can re-run it.
+type shadowWorker struct {
+	capability string
+	run        blackboard.Runner
+	byHypo     map[string]planStep
+}
+
+func (w *shadowWorker) Capability() string { return w.capability }
+
+func (w *shadowWorker) Execute(
+	ctx context.Context, intent blackboard.Intent, facts []blackboard.Fact,
+) (blackboard.WorkerResult, error) {
+	step, ok := w.byHypo[intent.Hypothesis]
+	if !ok {
+		return blackboard.WorkerResult{}, nil
+	}
+	res := w.run(ctx, step.Command)
+	if res.Err != nil {
+		return blackboard.WorkerResult{}, res.Err
+	}
+	return blackboard.WorkerResult{Candidates: []blackboard.CandidateFact{{
+		Content:   step.Hypothesis + ": " + strings.TrimSpace(res.Stdout),
+		Target:    step.Target,
+		GoalProof: step.GoalProof,
+		PoC:       step.Command,
+		SuccessIs: step.SuccessIs,
+	}}}, nil
+}
+
+// shadowPlan builds the bootstrap reconnaissance plan for an origin target: a
+// single reachability probe whose success proves the (shadow) goal. Kept minimal
+// and strictly in-scope. The command runs on the Kali host via host-exec.
+func shadowPlan(origin string) []planStep {
+	probe := "curl -s -o /dev/null -w '%{http_code}' --max-time 10 " + shellQuote(origin)
+	return []planStep{{
+		Hypothesis: "origin target is reachable over HTTP",
+		Capability: "recon",
+		Target:     origin,
+		Command:    probe,
+		SuccessIs:  "200",
+		GoalProof:  true,
+	}}
+}
+
+func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+// startShadowEngine launches the blackboard engine for a flow in a background
+// goroutine bound to the flow context. It is a no-op unless the engine flag is
+// on, a raw DB is available, host-exec is enabled, and an in-scope origin is
+// configured. It never touches the task/subtask queue.
+func (fw *flowWorker) startShadowEngine(originTarget, goal string) {
+	if !blackboard.EngineEnabled() || fw.engineDB == nil {
+		return
+	}
+	log := fw.logger.WithField("engine", "blackboard")
+	if !tools.HostExecEnabled() {
+		log.Warn("blackboard engine enabled but host-exec is off; shadow run skipped")
+		return
+	}
+	origin := strings.TrimSpace(originTarget)
+	if origin == "" {
+		origin = strings.TrimSpace(os.Getenv("PENTAGI_ENGINE_ORIGIN"))
+	}
+	if origin == "" {
+		log.Warn("blackboard engine: no in-scope origin (PENTAGI_ENGINE_ORIGIN unset); shadow run skipped")
+		return
+	}
+
+	scope := engineScopeFromEnv()
+	if ok, reason := scope.Allowed(context.Background(), origin); !ok {
+		log.WithField("origin", origin).WithField("reason", reason).
+			Warn("blackboard engine: origin out of authorized scope; shadow run skipped")
+		return
+	}
+
+	store := blackboard.New(fw.engineDB)
+	runner := hostExecRunner(60 * time.Second)
+	steps := shadowPlan(origin)
+	byHypo := make(map[string]planStep, len(steps))
+	for _, s := range steps {
+		byHypo[s.Hypothesis] = s
+	}
+	reasoner := newShadowReasoner(steps)
+	worker := &shadowWorker{capability: "recon", run: runner, byHypo: byHypo}
+	verifier := blackboard.NewVerifier(runner)
+
+	engine := blackboard.NewEngine(store, scope, reasoner, verifier,
+		[]blackboard.Worker{worker},
+		blackboard.EngineConfig{WorkerID: "shadow", MaxCycles: 32}, log)
+	sweeper := blackboard.NewSweeper(store, 15*time.Second, 2*time.Minute, log)
+
+	fw.wg.Add(1)
+	go func() {
+		defer fw.wg.Done()
+		sweepCtx, stopSweeper := context.WithCancel(fw.ctx)
+		defer stopSweeper()
+		go sweeper.Run(sweepCtx)
+
+		if err := engine.Bootstrap(fw.ctx, fw.flowCtx.FlowID, origin, goal); err != nil {
+			log.WithError(err).Warn("blackboard engine: bootstrap failed")
+			return
+		}
+		reached, err := engine.Run(fw.ctx, fw.flowCtx.FlowID)
+		if err != nil {
+			if fw.ctx.Err() == nil {
+				log.WithError(err).Warn("blackboard engine: run ended on error")
+			}
+			return
+		}
+		log.WithField("goal_reached", reached).Info("blackboard engine: shadow run finished")
+	}()
+}
+
+var _ blackboard.Reasoner = (*shadowReasoner)(nil)
+var _ blackboard.Worker = (*shadowWorker)(nil)

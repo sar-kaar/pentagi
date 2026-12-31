@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -81,6 +82,7 @@ type flowWorker struct {
 	flowCtx   *FlowContext
 	docker    docker.DockerClient
 	logger    *logrus.Entry
+	engineDB  *sql.DB
 }
 
 type newFlowWorkerCtx struct {
@@ -96,11 +98,12 @@ type newFlowWorkerCtx struct {
 }
 
 type flowWorkerCtx struct {
-	db     database.Querier
-	cfg    *config.Config
-	docker docker.DockerClient
-	provs  providers.ProviderController
-	subs   subscriptions.SubscriptionsController
+	db       database.Querier
+	cfg      *config.Config
+	docker   docker.DockerClient
+	provs    providers.ProviderController
+	subs     subscriptions.SubscriptionsController
+	engineDB *sql.DB
 
 	flowProviderControllers
 }
@@ -284,17 +287,18 @@ func buildFlowWorker(
 	ctx, cancel := context.WithCancel(context.Background())
 	ctx, _ = obs.Observer.NewObservation(ctx, langfuse.WithObservationTraceID(observation.TraceID()))
 	fw := &flowWorker{
-		tc:      NewTaskController(flowCtx),
-		wg:      &sync.WaitGroup{},
-		aws:     make(map[int64]AssistantWorker),
-		awsMX:   &sync.Mutex{},
-		cfg:     fwc.cfg,
-		ctx:     ctx,
-		cancel:  cancel,
-		taskCCH: make(chan struct{}),
-		input:   make(chan flowInput),
-		flowCtx: flowCtx,
-		docker:  fwc.docker,
+		tc:       NewTaskController(flowCtx),
+		wg:       &sync.WaitGroup{},
+		aws:      make(map[int64]AssistantWorker),
+		awsMX:    &sync.Mutex{},
+		cfg:      fwc.cfg,
+		ctx:      ctx,
+		cancel:   cancel,
+		taskCCH:  make(chan struct{}),
+		input:    make(chan flowInput),
+		flowCtx:  flowCtx,
+		docker:   fwc.docker,
+		engineDB: fwc.engineDB,
 		logger: logrus.WithFields(logrus.Fields{
 			"flow_id":   flow.ID,
 			"user_id":   fwc.userID,
@@ -323,6 +327,8 @@ func buildFlowWorker(
 	}
 
 	pub.FlowUpdated(ctx, flow, containers)
+
+	fw.startShadowEngine("", fwc.input)
 
 	fw.wg.Add(1)
 	go fw.worker()
