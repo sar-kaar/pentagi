@@ -87,6 +87,8 @@ type CreateFlow struct {
 	Provider    string           `form:"provider" json:"provider" validate:"required" example:"openai"`
 	Functions   *tools.Functions `form:"functions,omitempty" json:"functions,omitempty" validate:"omitempty,valid"`
 	ResourceIDs []uint64         `form:"resource_ids,omitempty" json:"resource_ids,omitempty" validate:"omitempty,max=10000" swaggertype:"array,integer"`
+	ScopeAllow  []string         `form:"scope_allow,omitempty" json:"scope_allow,omitempty" validate:"omitempty,max=10000"`
+	ScopeDeny   []string         `form:"scope_deny,omitempty" json:"scope_deny,omitempty" validate:"omitempty,max=10000"`
 }
 
 // Valid is function to control input/output data

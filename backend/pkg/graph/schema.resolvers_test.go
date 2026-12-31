@@ -80,7 +80,7 @@ func (c *graphFlowCtrl) handResources(ctx context.Context, resources []database.
 
 func (c *graphFlowCtrl) CreateFlow(
 	ctx context.Context, _ int64, _ string, _ provider.ProviderName, _ provider.ProviderType, _ *tools.Functions,
-	resources []database.UserResource,
+	resources []database.UserResource, _ []string, _ []string,
 ) (int64, error) {
 	return 5, c.handResources(ctx, resources)
 }
@@ -190,7 +190,7 @@ func TestSchemaResolvers_ResourceIDs_ReachTheRuntimeOnlyUpToTheLimitAndFromTheir
 		call func(context.Context, MutationResolver, []int64) error
 	}{
 		{"createFlow", "flows.create", func(ctx context.Context, m MutationResolver, ids []int64) error {
-			_, err := m.CreateFlow(ctx, "openai", "scan", ids)
+			_, err := m.CreateFlow(ctx, "openai", "scan", ids, nil, nil)
 			return err
 		}},
 		{"putUserInput", "flows.edit", func(ctx context.Context, m MutationResolver, ids []int64) error {

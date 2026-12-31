@@ -289,6 +289,15 @@ type Flow {
   updatedAt: Time!
 }
 
+# Per-flow authorization scope (allow/deny rules). Each rule is a host,
+# wildcard (*.example.com), IP, CIDR, or host:port. Deny wins; an empty allow
+# list authorizes nothing. Drives the engine's target gate and host-command
+# egress auditing.
+type FlowScope {
+  allow: [String!]!
+  deny: [String!]!
+}
+
 type Task {
   id: ID!
   title: String!
@@ -1012,6 +1021,7 @@ type Query {
   assistants(flowId: ID!): [Assistant!]
   flows: [Flow!]
   flow(flowId: ID!): Flow!
+  flowScope(flowId: ID!): FlowScope!
 
   # Task and execution logs
   tasks(flowId: ID!): [Task!]
@@ -1074,7 +1084,8 @@ type Query {
 
 type Mutation {
   # Flow management
-  createFlow(modelProvider: String!, input: String!, resourceIds: [ID!]): Flow!
+  createFlow(modelProvider: String!, input: String!, resourceIds: [ID!], scopeAllow: [String!], scopeDeny: [String!]): Flow!
+  setFlowScope(flowId: ID!, allow: [String!]!, deny: [String!]!): FlowScope!
   putUserInput(flowId: ID!, input: String!, modelProvider: String, resourceIds: [ID!]): ResultType!
   stopFlow(flowId: ID!): ResultType!
   finishFlow(flowId: ID!): ResultType!

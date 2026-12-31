@@ -652,6 +652,8 @@ function Probe() {
                         providerName: 'mock',
                         resourceIds: [],
                         useAgents: false,
+                        scopeAllow: '',
+                        scopeDeny: '',
                     })
                 }
                 type="button"

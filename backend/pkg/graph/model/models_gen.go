@@ -240,6 +240,11 @@ type FlowFile struct {
 	ModifiedAt time.Time `json:"modifiedAt"`
 }
 
+type FlowScope struct {
+	Allow []string `json:"allow"`
+	Deny  []string `json:"deny"`
+}
+
 type FlowStats struct {
 	TotalTasksCount      int `json:"totalTasksCount"`
 	TotalSubtasksCount   int `json:"totalSubtasksCount"`

@@ -42,9 +42,11 @@ func splitList(s string) []string {
 }
 
 // hostExecRunner adapts the Kali host-exec gateway to a blackboard command
-// Runner (used by both the recon worker and the PoC verifier).
-func hostExecRunner(timeout time.Duration) blackboard.Runner {
+// Runner (used by both the recon worker and the PoC verifier). It audits (logs,
+// never blocks) any out-of-scope destination the command reaches for the flow.
+func hostExecRunner(flowID int64, timeout time.Duration, log logrus.FieldLogger) blackboard.Runner {
 	return func(ctx context.Context, command string) blackboard.RunResult {
+		tools.AuditEgress(ctx, flowID, command, log)
 		res, err := tools.HostExec(ctx, command, "", timeout)
 		return blackboard.RunResult{Stdout: res.Output, ExitCode: res.ExitCode, Err: err}
 	}
@@ -178,15 +180,30 @@ func (fw *flowWorker) startShadowEngine(originTarget, goal string) {
 		return
 	}
 
+	store := blackboard.New(fw.engineDB)
+
+	// Per-flow scope (GUI-configured) takes precedence; the process-wide env
+	// scope is the fallback default. The gate itself is never disabled - an
+	// unconfigured flow with an empty env scope authorizes nothing.
 	scope := engineScopeFromEnv()
+	flowID := fw.flowCtx.FlowID
+	if fs, err := store.GetFlowScope(fw.ctx, flowID); err != nil {
+		log.WithError(err).Warn("blackboard engine: could not load per-flow scope; using env default")
+	} else if fs.Configured() {
+		scope = blackboard.NewConfigScope(fs.Allow, fs.Deny)
+		log.WithField("allow", fs.Allow).WithField("deny", fs.Deny).Info("blackboard engine: using per-flow scope")
+	}
+	// Register the flow's scope for host-command egress auditing (log + allow).
+	tools.SetFlowEgressScope(flowID, scope.Allow, scope.Deny)
+
 	if ok, reason := scope.Allowed(context.Background(), origin); !ok {
+		tools.ClearFlowEgressScope(flowID)
 		log.WithField("origin", origin).WithField("reason", reason).
 			Warn("blackboard engine: origin out of authorized scope; shadow run skipped")
 		return
 	}
 
-	store := blackboard.New(fw.engineDB)
-	runner := hostExecRunner(60 * time.Second)
+	runner := hostExecRunner(flowID, 60*time.Second, log)
 	steps := shadowPlan(origin)
 	byHypo := make(map[string]planStep, len(steps))
 	for _, s := range steps {
@@ -214,6 +231,7 @@ func (fw *flowWorker) startShadowEngine(originTarget, goal string) {
 	fw.wg.Add(1)
 	go func() {
 		defer fw.wg.Done()
+		defer tools.ClearFlowEgressScope(flowID)
 		sweepCtx, stopSweeper := context.WithCancel(fw.ctx)
 		defer stopSweeper()
 		go sweeper.Run(sweepCtx)

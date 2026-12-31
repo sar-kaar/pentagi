@@ -1101,9 +1101,23 @@ mutation deleteFlowTemplate($templateId: ID!) {
 
 # ==================== Flows ====================
 
-mutation createFlow($modelProvider: String!, $input: String!, $resourceIds: [ID!]) {
-    createFlow(modelProvider: $modelProvider, input: $input, resourceIds: $resourceIds) {
+mutation createFlow($modelProvider: String!, $input: String!, $resourceIds: [ID!], $scopeAllow: [String!], $scopeDeny: [String!]) {
+    createFlow(modelProvider: $modelProvider, input: $input, resourceIds: $resourceIds, scopeAllow: $scopeAllow, scopeDeny: $scopeDeny) {
         ...flowFragment
+    }
+}
+
+mutation setFlowScope($flowId: ID!, $allow: [String!]!, $deny: [String!]!) {
+    setFlowScope(flowId: $flowId, allow: $allow, deny: $deny) {
+        allow
+        deny
+    }
+}
+
+query flowScope($flowId: ID!) {
+    flowScope(flowId: $flowId) {
+        allow
+        deny
     }
 }
 

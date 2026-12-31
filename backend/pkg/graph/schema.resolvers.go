@@ -33,7 +33,7 @@ import (
 )
 
 // CreateFlow is the resolver for the createFlow field.
-func (r *mutationResolver) CreateFlow(ctx context.Context, modelProvider string, input string, resourceIds []int64) (*model.Flow, error) {
+func (r *mutationResolver) CreateFlow(ctx context.Context, modelProvider string, input string, resourceIds []int64, scopeAllow []string, scopeDeny []string) (*model.Flow, error) {
 	uid, _, err := validatePermission(ctx, "flows.create")
 	if err != nil {
 		return nil, err
@@ -68,7 +68,7 @@ func (r *mutationResolver) CreateFlow(ctx context.Context, modelProvider string,
 	}
 	prvtype := prv.Type()
 
-	flowID, err := r.Controller.CreateFlow(ctx, uid, input, prvname, prvtype, nil, dbResources)
+	flowID, err := r.Controller.CreateFlow(ctx, uid, input, prvname, prvtype, nil, dbResources, scopeAllow, scopeDeny)
 	if err != nil {
 		return nil, err
 	}
@@ -87,6 +87,21 @@ func (r *mutationResolver) CreateFlow(ctx context.Context, modelProvider string,
 	}
 
 	return converter.ConvertFlow(flow, containers), nil
+}
+
+// SetFlowScope is the resolver for the setFlowScope field.
+func (r *mutationResolver) SetFlowScope(ctx context.Context, flowID int64, allow []string, deny []string) (*model.FlowScope, error) {
+	if _, err := validatePermissionWithFlowID(ctx, "flows.edit", flowID, r.DB); err != nil {
+		return nil, err
+	}
+	if err := r.Controller.SetFlowScope(ctx, flowID, allow, deny); err != nil {
+		return nil, err
+	}
+	gotAllow, gotDeny, err := r.Controller.GetFlowScope(ctx, flowID)
+	if err != nil {
+		return nil, err
+	}
+	return &model.FlowScope{Allow: nonNilStrings(gotAllow), Deny: nonNilStrings(gotDeny)}, nil
 }
 
 // PutUserInput is the resolver for the putUserInput field.
@@ -1418,6 +1433,27 @@ func (r *queryResolver) Flow(ctx context.Context, flowID int64) (*model.Flow, er
 	}
 
 	return converter.ConvertFlow(flow, containers), nil
+}
+
+// FlowScope is the resolver for the flowScope field.
+func (r *queryResolver) FlowScope(ctx context.Context, flowID int64) (*model.FlowScope, error) {
+	if _, err := validatePermissionWithFlowID(ctx, "flows.view", flowID, r.DB); err != nil {
+		return nil, err
+	}
+	allow, deny, err := r.Controller.GetFlowScope(ctx, flowID)
+	if err != nil {
+		return nil, err
+	}
+	return &model.FlowScope{Allow: nonNilStrings(allow), Deny: nonNilStrings(deny)}, nil
+}
+
+// nonNilStrings returns a non-nil empty slice for a nil input so the non-null
+// GraphQL list field [String!]! never marshals as null.
+func nonNilStrings(in []string) []string {
+	if in == nil {
+		return []string{}
+	}
+	return in
 }
 
 // Tasks is the resolver for the tasks field.

@@ -64,7 +64,7 @@ export function FlowsProvider({ children }: FlowsProviderProps) {
 
     const createFlow = useCallback(
         async (values: FlowFormValues) => {
-            const { message, providerName, resourceIds } = values;
+            const { message, providerName, resourceIds, scopeAllow, scopeDeny } = values;
 
             const input = message.trim();
             const modelProvider = providerName.trim();
@@ -73,12 +73,23 @@ export function FlowsProvider({ children }: FlowsProviderProps) {
                 return null;
             }
 
+            // Split the textarea scope lists into rules (newline or comma separated).
+            const parseScope = (raw?: string) =>
+                (raw ?? '')
+                    .split(/[\n,]/)
+                    .map((rule) => rule.trim())
+                    .filter(Boolean);
+            const allowRules = parseScope(scopeAllow);
+            const denyRules = parseScope(scopeDeny);
+
             try {
                 const { data } = await createFlowMutation({
                     variables: {
                         input,
                         modelProvider,
                         resourceIds: resourceIds?.length ? resourceIds : undefined,
+                        scopeAllow: allowRules.length ? allowRules : undefined,
+                        scopeDeny: denyRules.length ? denyRules : undefined,
                     },
                 });
 

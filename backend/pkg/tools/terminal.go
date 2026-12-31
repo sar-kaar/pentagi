@@ -296,6 +296,10 @@ func (t *terminal) execHostCommand(ctx context.Context, cwd, command string, det
 }
 
 func (t *terminal) getHostExecResult(ctx context.Context, cwd, command string, timeout time.Duration) (string, error) {
+	// Audit (never block) any out-of-scope destination this command reaches,
+	// for flows that have a configured authorization scope.
+	AuditEgress(ctx, t.flowID, command, logrus.WithContext(ctx).WithFields(
+		enrichLogrusFields(t.flowID, t.taskID, t.subtaskID, nil)))
 	result, err := runHostExec(ctx, command, cwd, timeout, nil)
 	if err != nil {
 		return "", err

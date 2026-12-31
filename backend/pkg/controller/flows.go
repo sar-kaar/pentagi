@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"pentagi/pkg/blackboard"
 	"pentagi/pkg/config"
 	"pentagi/pkg/database"
 	"pentagi/pkg/docker"
@@ -37,6 +38,8 @@ type FlowController interface {
 		prvtype provider.ProviderType,
 		functions *tools.Functions,
 		resources []database.UserResource,
+		scopeAllow []string,
+		scopeDeny []string,
 	) (int64, error)
 	CreateAssistant(
 		ctx context.Context,
@@ -49,6 +52,8 @@ type FlowController interface {
 		functions *tools.Functions,
 		resources []database.UserResource,
 	) (int64, error)
+	GetFlowScope(ctx context.Context, flowID int64) (allow, deny []string, err error)
+	SetFlowScope(ctx context.Context, flowID int64, allow, deny []string) error
 	LoadFlows(ctx context.Context) error
 	ListFlows(ctx context.Context) []FlowWorker
 	GetFlow(ctx context.Context, flowID int64) (FlowWorker, error)
@@ -334,6 +339,8 @@ func (fc *flowController) CreateFlow(
 	prvtype provider.ProviderType,
 	functions *tools.Functions,
 	resources []database.UserResource,
+	scopeAllow []string,
+	scopeDeny []string,
 ) (int64, error) {
 	fwc := newFlowWorkerCtx{
 		userID:        userID,
@@ -350,6 +357,16 @@ func (fc *flowController) CreateFlow(
 		return 0, fmt.Errorf("failed to create flow: %w", err)
 	}
 
+	// Persist the flow's GUI-configured authorization scope (allow/deny). Stored
+	// per-flow; the blackboard engine reads it on start and it drives host-command
+	// egress auditing. Best-effort: a scope write failure must not fail the flow.
+	if fc.engineDB != nil && (len(scopeAllow) > 0 || len(scopeDeny) > 0) {
+		if err := blackboard.New(fc.engineDB).SetFlowScope(ctx, flow.ID, scopeAllow, scopeDeny); err != nil {
+			logrus.WithContext(ctx).WithError(err).WithField("flow_id", flow.ID).
+				Warn("failed to persist flow scope")
+		}
+	}
+
 	entry, _ := fc.reserveEntry(flow.ID)
 	fc.subs.NewFlowPublisher(userID, flow.ID).FlowCreated(ctx, flow, nil)
 
@@ -358,6 +375,32 @@ func (fc *flowController) CreateFlow(
 	})
 
 	return flow.ID, nil
+}
+
+// GetFlowScope returns a flow's stored authorization scope (allow/deny rules).
+// An unconfigured flow (or no engine DB) returns empty slices and no error.
+func (fc *flowController) GetFlowScope(ctx context.Context, flowID int64) (allow, deny []string, err error) {
+	if fc.engineDB == nil {
+		return nil, nil, nil
+	}
+	fs, err := blackboard.New(fc.engineDB).GetFlowScope(ctx, flowID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return fs.Allow, fs.Deny, nil
+}
+
+// SetFlowScope upserts a flow's authorization scope. It also refreshes the live
+// host-command egress-audit registry so a running flow picks up the change.
+func (fc *flowController) SetFlowScope(ctx context.Context, flowID int64, allow, deny []string) error {
+	if fc.engineDB == nil {
+		return fmt.Errorf("per-flow scope requires the engine database")
+	}
+	if err := blackboard.New(fc.engineDB).SetFlowScope(ctx, flowID, allow, deny); err != nil {
+		return err
+	}
+	tools.SetFlowEgressScope(flowID, allow, deny)
+	return nil
 }
 
 // input is the question a failed build keeps in the flow's log; empty when the question

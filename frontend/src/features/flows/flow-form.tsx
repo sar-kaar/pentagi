@@ -54,6 +54,10 @@ const formSchema = z.object({
     providerName: z.string().trim().min(1, { message: 'Provider must be selected' }),
     resourceIds: z.array(z.string()),
     useAgents: z.boolean(),
+    // Authorization scope (one rule per line: host, *.wildcard, IP, CIDR, or
+    // host:port). Optional; empty means no per-flow scope restriction.
+    scopeAllow: z.string(),
+    scopeDeny: z.string(),
 });
 
 export interface FlowFormProps {
@@ -157,6 +161,8 @@ export function FlowForm({
             providerName: defaultValues?.providerName ?? '',
             resourceIds: defaultValues?.resourceIds ?? [],
             useAgents: defaultValues?.useAgents ?? false,
+            scopeAllow: defaultValues?.scopeAllow ?? '',
+            scopeDeny: defaultValues?.scopeDeny ?? '',
         },
         schema: formSchema,
     });
@@ -814,6 +820,57 @@ export function FlowForm({
                         </FormControl>
                     )}
                 />
+                {type === 'automation' && (
+                    <details className="group mt-2 rounded-md border px-3 py-2">
+                        <summary className="text-muted-foreground hover:text-foreground flex cursor-pointer list-none items-center gap-1.5 text-xs font-medium select-none">
+                            <ChevronDown className="size-3.5 transition-transform group-open:rotate-180" />
+                            Authorization scope (optional)
+                        </summary>
+                        <p className="text-muted-foreground mt-2 text-[11px] leading-relaxed">
+                            One rule per line: host, <code>*.wildcard</code>, IP, CIDR, or <code>host:port</code>. Deny
+                            wins. Bounds the engine&apos;s targets and audits out-of-scope host commands. Leave empty for
+                            no restriction.
+                        </p>
+                        <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                            <FormField
+                                control={control}
+                                name="scopeAllow"
+                                render={({ field }) => (
+                                    <FormItem>
+                                        <FormLabel className="text-xs">In scope</FormLabel>
+                                        <FormControl>
+                                            <textarea
+                                                {...field}
+                                                className="border-input bg-background min-h-20 w-full rounded-md border p-2 font-mono text-xs"
+                                                disabled={isFormDisabled}
+                                                placeholder={'127.0.0.1\n*.target.com\n10.0.0.0/24'}
+                                                spellCheck={false}
+                                            />
+                                        </FormControl>
+                                    </FormItem>
+                                )}
+                            />
+                            <FormField
+                                control={control}
+                                name="scopeDeny"
+                                render={({ field }) => (
+                                    <FormItem>
+                                        <FormLabel className="text-xs">Out of scope</FormLabel>
+                                        <FormControl>
+                                            <textarea
+                                                {...field}
+                                                className="border-input bg-background min-h-20 w-full rounded-md border p-2 font-mono text-xs"
+                                                disabled={isFormDisabled}
+                                                placeholder={'admin.target.com\n192.168.1.1'}
+                                                spellCheck={false}
+                                            />
+                                        </FormControl>
+                                    </FormItem>
+                                )}
+                            />
+                        </div>
+                    </details>
+                )}
             </form>
             <input
                 aria-hidden="true"
