@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"pentagi/pkg/blackboard"
+	"pentagi/pkg/providers"
 	"pentagi/pkg/tools"
 )
 
@@ -189,7 +190,8 @@ func (fw *flowWorker) startShadowEngine(originTarget, goal string) {
 	for _, s := range steps {
 		byHypo[s.Hypothesis] = s
 	}
-	reasoner := newShadowReasoner(steps)
+	reasoner := &llmReasoner{provider: fw.flowCtx.Provider, goal: goal, log: log}
+	_ = steps // steps retained for the recon worker's command lookup; planning is now LLM-driven
 	worker := &shadowWorker{capability: "recon", run: runner, byHypo: byHypo}
 	verifier := blackboard.NewVerifier(runner)
 
@@ -220,5 +222,47 @@ func (fw *flowWorker) startShadowEngine(originTarget, goal string) {
 	}()
 }
 
+// llmReasoner is the Phase-3 planner: it asks the PentAGI provider to turn the
+// board's verified facts + hints into intent proposals. It replaces the bounded
+// bootstrap shadowReasoner. Targets are scope-checked by the engine on admission.
+type llmReasoner struct {
+	provider providers.FlowProvider
+	goal     string
+	log      interface{ Warnf(string, ...interface{}) }
+}
+
+func (r *llmReasoner) Propose(
+	ctx context.Context, flowID int64, facts []blackboard.Fact, hints []string,
+) ([]blackboard.ProposedIntent, error) {
+	hasOrigin := false
+	factTexts := make([]string, 0, len(facts))
+	for _, f := range facts {
+		if f.Kind == blackboard.KindOrigin {
+			hasOrigin = true
+		}
+		// Feed the planner only grounded (verified) facts plus the origin/goal.
+		if f.Verified || f.Kind == blackboard.KindOrigin || f.Kind == blackboard.KindGoal {
+			factTexts = append(factTexts, f.Kind+": "+f.Content)
+		}
+	}
+	if !hasOrigin {
+		return nil, nil
+	}
+	props, err := r.provider.ProposeIntents(ctx, r.goal, factTexts, hints)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]blackboard.ProposedIntent, 0, len(props))
+	for _, p := range props {
+		out = append(out, blackboard.ProposedIntent{
+			Hypothesis:    p.Hypothesis,
+			CapabilityTag: p.Capability,
+			Target:        p.Target,
+		})
+	}
+	return out, nil
+}
+
 var _ blackboard.Reasoner = (*shadowReasoner)(nil)
+var _ blackboard.Reasoner = (*llmReasoner)(nil)
 var _ blackboard.Worker = (*shadowWorker)(nil)

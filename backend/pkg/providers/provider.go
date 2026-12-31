@@ -109,6 +109,10 @@ type FlowProvider interface {
 	PutInputToAgentChain(ctx context.Context, msgChainID int64, input string) error
 	EnsureChainConsistency(ctx context.Context, msgChainID int64) error
 
+	// ProposeIntents turns goal+facts+hints into blackboard intent proposals
+	// (used only by the state-space engine; creates no task/subtask).
+	ProposeIntents(ctx context.Context, goal string, facts, hints []string) ([]IntentProposal, error)
+
 	FlowProviderHandlers
 }
 
