@@ -192,11 +192,16 @@ func (fw *flowWorker) startShadowEngine(originTarget, goal string) {
 	}
 	reasoner := &llmReasoner{provider: fw.flowCtx.Provider, goal: goal, log: log}
 	_ = steps // steps retained for the recon worker's command lookup; planning is now LLM-driven
-	worker := &shadowWorker{capability: "recon", run: runner, byHypo: byHypo}
+	var engineWorker blackboard.Worker = &shadowWorker{capability: "recon", run: runner, byHypo: byHypo}
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("PENTAGI_ENGINE_WORKER")), "pentester") {
+		// Opt-in live agent worker: runs the real pentester on each intent.
+		engineWorker = &pentesterWorker{capability: "recon", provider: fw.flowCtx.Provider}
+		log.Info("blackboard engine: using pentester agent worker")
+	}
 	verifier := blackboard.NewVerifier(runner)
 
 	engine := blackboard.NewEngine(store, scope, reasoner, verifier,
-		[]blackboard.Worker{worker},
+		[]blackboard.Worker{engineWorker},
 		blackboard.EngineConfig{WorkerID: "shadow", MaxCycles: 32}, log)
 	sweeper := blackboard.NewSweeper(store, 15*time.Second, 2*time.Minute, log)
 
@@ -263,6 +268,45 @@ func (r *llmReasoner) Propose(
 	return out, nil
 }
 
+// pentesterWorker is the Phase-3b agent worker: it runs the PentAGI pentester on
+// an intent and returns the finding as a candidate fact carrying the agent's PoC
+// so the deterministic verifier can re-run it. A finding without a confirmed PoC
+// yields no verifiable candidate, so it earns no reward.
+type pentesterWorker struct {
+	capability string
+	provider   providers.FlowProvider
+}
+
+func (w *pentesterWorker) Capability() string { return w.capability }
+
+func (w *pentesterWorker) Execute(
+	ctx context.Context, intent blackboard.Intent, facts []blackboard.Fact,
+) (blackboard.WorkerResult, error) {
+	f, err := w.provider.RunWorkerIntent(ctx, intent.CapabilityTag, intent.Hypothesis, targetFromFacts(intent, facts))
+	if err != nil {
+		return blackboard.WorkerResult{}, err
+	}
+	return blackboard.WorkerResult{Candidates: []blackboard.CandidateFact{{
+		Content:   strings.TrimSpace(f.Summary),
+		Target:    targetFromFacts(intent, facts),
+		GoalProof: f.Confirmed,
+		PoC:       f.PoC,
+		SuccessIs: f.SuccessIs,
+	}}}, nil
+}
+
+// targetFromFacts resolves the asset an intent acts on. The engine scope-checks
+// every candidate target, so a wrong guess is dropped rather than acted on.
+func targetFromFacts(intent blackboard.Intent, facts []blackboard.Fact) string {
+	for _, f := range facts {
+		if f.Kind == blackboard.KindOrigin {
+			return f.Content
+		}
+	}
+	return ""
+}
+
 var _ blackboard.Reasoner = (*shadowReasoner)(nil)
 var _ blackboard.Reasoner = (*llmReasoner)(nil)
 var _ blackboard.Worker = (*shadowWorker)(nil)
+var _ blackboard.Worker = (*pentesterWorker)(nil)

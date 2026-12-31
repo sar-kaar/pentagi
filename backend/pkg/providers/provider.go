@@ -113,6 +113,10 @@ type FlowProvider interface {
 	// (used only by the state-space engine; creates no task/subtask).
 	ProposeIntents(ctx context.Context, goal string, facts, hints []string) ([]IntentProposal, error)
 
+	// RunWorkerIntent runs an agent (pentester) on one intent, task-free, and
+	// returns a structured finding with an optional reproducible PoC.
+	RunWorkerIntent(ctx context.Context, capability, hypothesis, target string) (WorkerFinding, error)
+
 	FlowProviderHandlers
 }
 
