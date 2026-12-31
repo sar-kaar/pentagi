@@ -60,6 +60,7 @@ type Intent struct {
 	Status        string
 	Hypothesis    string
 	CapabilityTag string
+	Target        string
 	TargetFactID  sql.NullInt64
 	WorkerID      string
 	Utility       float64
@@ -102,11 +103,11 @@ func (s *Store) AddIntent(ctx context.Context, in Intent, sourceFactIDs []int64)
 	defer tx.Rollback() //nolint:errcheck // rolled back unless committed
 
 	const q = `INSERT INTO bb_intents
-		(flow_id, status, hypothesis, capability_tag, target_fact_id, utility)
-		VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`
+		(flow_id, status, hypothesis, capability_tag, target, target_fact_id, utility)
+		VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`
 	var id int64
 	if err := tx.QueryRowContext(ctx, q,
-		in.FlowID, nz(in.Status, StatusOpen), in.Hypothesis, in.CapabilityTag, in.TargetFactID, in.Utility,
+		in.FlowID, nz(in.Status, StatusOpen), in.Hypothesis, in.CapabilityTag, in.Target, in.TargetFactID, in.Utility,
 	).Scan(&id); err != nil {
 		return 0, fmt.Errorf("add intent: %w", err)
 	}
@@ -154,7 +155,7 @@ func (s *Store) ClaimOpenIntent(ctx context.Context, flowID int64, capability, w
 	const upd = `UPDATE bb_intents
 		SET status='claimed', worker_id=$2, last_heartbeat_at=now()
 		WHERE id=$1
-		RETURNING id, flow_id, status, hypothesis, capability_tag, target_fact_id,
+		RETURNING id, flow_id, status, hypothesis, capability_tag, target, target_fact_id,
 		          worker_id, utility, last_heartbeat_at, concluded_at, created_at`
 	in, err := scanIntent(tx.QueryRowContext(ctx, upd, id, workerID))
 	if err != nil {
@@ -281,7 +282,7 @@ func (s *Store) ListHints(ctx context.Context, flowID int64) ([]string, error) {
 func scanIntent(row *sql.Row) (Intent, error) {
 	var in Intent
 	err := row.Scan(&in.ID, &in.FlowID, &in.Status, &in.Hypothesis, &in.CapabilityTag,
-		&in.TargetFactID, &in.WorkerID, &in.Utility, &in.LastHeartbeat, &in.ConcludedAt, &in.CreatedAt)
+		&in.Target, &in.TargetFactID, &in.WorkerID, &in.Utility, &in.LastHeartbeat, &in.ConcludedAt, &in.CreatedAt)
 	return in, err
 }
 

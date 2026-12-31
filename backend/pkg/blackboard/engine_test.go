@@ -9,6 +9,12 @@ import (
 
 // --- fakes ---
 
+type label struct {
+	capability string
+	claimed    bool
+	verified   bool
+}
+
 type fakeBoard struct {
 	facts   []Fact
 	intents []*Intent
@@ -16,6 +22,7 @@ type fakeBoard struct {
 	lease   string
 	exp     map[string]*ExperienceStat
 	skills  []Skill
+	labels  []label
 }
 
 func (b *fakeBoard) id() int64 { b.nextID++; return b.nextID }
@@ -133,6 +140,29 @@ func (b *fakeBoard) ListSkills(_ context.Context, limit int) ([]Skill, error) {
 		return b.skills[:limit], nil
 	}
 	return b.skills, nil
+}
+func (b *fakeBoard) RecordLabel(_ context.Context, capability string, claimed, verified bool, _ float64) error {
+	b.labels = append(b.labels, label{capability: capability, claimed: claimed, verified: verified})
+	return nil
+}
+func (b *fakeBoard) CapabilityReliability(_ context.Context, capability string) (Reliability, error) {
+	var r Reliability
+	for _, l := range b.labels {
+		if l.capability != capability {
+			continue
+		}
+		r.Total++
+		if l.claimed {
+			r.Claimed++
+			if l.verified {
+				r.Confirmed++
+			}
+		}
+	}
+	if r.Claimed > 0 {
+		r.Precision = float64(r.Confirmed) / float64(r.Claimed)
+	}
+	return r, nil
 }
 
 // allowlist scope gate
@@ -361,5 +391,41 @@ func TestKnownSkillsFeedThePlanner(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("planner was not fed the known skill as a hint; hints=%v", cr.seenHints)
+	}
+}
+
+func TestVerdictRecordedAsLabel(t *testing.T) {
+	b := &fakeBoard{}
+	// worker claims goal proof (GoalProof via fakeWorker), verifier confirms.
+	e := newEngine(t, b, []string{"lab.local"}, "lab.local", "lab.local", true)
+	if err := e.Bootstrap(context.Background(), 1, "lab.local", "get shell"); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	if _, err := e.Run(context.Background(), 1); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if len(b.labels) == 0 {
+		t.Fatal("expected a ground-truth label recorded for the candidate")
+	}
+	r, _ := b.CapabilityReliability(context.Background(), "recon")
+	if r.Claimed != 1 || r.Confirmed != 1 || r.Precision != 1 {
+		t.Fatalf("expected recon precision 1.0 (1/1), got %+v", r)
+	}
+}
+
+func TestIntentCarriesPlannerTarget(t *testing.T) {
+	b := &fakeBoard{}
+	// reasoner proposes target "lab.local"; worker's goal target differs but the
+	// intent must carry the planner's approved target, not the origin.
+	e := newEngine(t, b, []string{"lab.local"}, "lab.local", "lab.local", false)
+	if err := e.Bootstrap(context.Background(), 1, "lab.local", "goal"); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	_, _ = e.Run(context.Background(), 1)
+	if len(b.intents) != 1 {
+		t.Fatalf("expected 1 intent, got %d", len(b.intents))
+	}
+	if b.intents[0].Target != "lab.local" {
+		t.Fatalf("intent target = %q, want lab.local", b.intents[0].Target)
 	}
 }

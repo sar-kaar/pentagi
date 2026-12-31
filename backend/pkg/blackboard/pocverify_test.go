@@ -63,3 +63,37 @@ func TestPoCVerify(t *testing.T) {
 		}
 	})
 }
+
+func TestTrivialPoCRejected(t *testing.T) {
+	ran := false
+	runner := func(_ context.Context, _ string) RunResult {
+		ran = true
+		return RunResult{Stdout: "HTB{x}", ExitCode: 0}
+	}
+	v := NewPoCVerifier(runner)
+	for _, poc := range []string{
+		"echo HTB{x}", "printf 'HTB{x}'", "true", "sh -c 'echo HTB{x}'", "/bin/bash -c \"echo HTB{x}\"", "cat",
+	} {
+		vd := v.verify(context.Background(), Candidate{PoC: poc, SuccessSubstr: "HTB{x}"})
+		if vd.Verified {
+			t.Errorf("trivial PoC %q was verified; must be rejected", poc)
+		}
+	}
+	if ran {
+		t.Error("trivial PoC should be rejected before the runner executes it")
+	}
+}
+
+func TestNonTrivialPoCStillVerifies(t *testing.T) {
+	runner := func(_ context.Context, _ string) RunResult { return RunResult{Stdout: "200", ExitCode: 0} }
+	v := NewPoCVerifier(runner)
+	vd := v.verify(context.Background(), Candidate{PoC: "curl -s -o /dev/null -w '%{http_code}' http://t", SuccessSubstr: "200"})
+	if !vd.Verified {
+		t.Fatalf("legitimate PoC should verify, got %+v", vd)
+	}
+	// a cat with a file path is legitimate proof
+	vd2 := v.verify(context.Background(), Candidate{PoC: "cat /flag", SuccessSubstr: "200"})
+	if !vd2.Verified {
+		t.Fatalf("cat <file> should be allowed, got %+v", vd2)
+	}
+}

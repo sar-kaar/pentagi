@@ -332,6 +332,11 @@ func (w *pentesterWorker) Execute(
 // targetFromFacts resolves the asset an intent acts on. The engine scope-checks
 // every candidate target, so a wrong guess is dropped rather than acted on.
 func targetFromFacts(intent blackboard.Intent, facts []blackboard.Fact) string {
+	// The target the planner approved (and the scope gate admitted) takes
+	// precedence; the origin is only a fallback for older intents with no target.
+	if t := strings.TrimSpace(intent.Target); t != "" {
+		return t
+	}
 	for _, f := range facts {
 		if f.Kind == blackboard.KindOrigin {
 			return f.Content

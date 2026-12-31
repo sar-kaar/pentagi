@@ -29,6 +29,10 @@ type Board interface {
 	RecordSkill(ctx context.Context, capability, poc, successIs string) error
 	// ListSkills returns the most-used techniques to seed the planner (H2).
 	ListSkills(ctx context.Context, limit int) ([]Skill, error)
+	// RecordLabel stores a claimed-vs-verified ground-truth label per candidate (H3).
+	RecordLabel(ctx context.Context, capability string, claimed, verified bool, confidence float64) error
+	// CapabilityReliability is a capability's measured precision of claimed proofs (H3).
+	CapabilityReliability(ctx context.Context, capability string) (Reliability, error)
 }
 
 // ScopeChecker is the PERMANENT authorization gate. It decides whether a target
@@ -219,6 +223,12 @@ func (e *Engine) reasonOnce(ctx context.Context, flowID int64) error {
 			hints = append(hints, "known technique ("+sk.Capability+"): "+sk.PoC)
 		}
 	}
+	// H3: tell the planner each capability's measured precision so it can weigh trust.
+	for capability := range e.workers {
+		if r, rerr := e.board.CapabilityReliability(ctx, capability); rerr == nil && r.Claimed > 0 {
+			hints = append(hints, fmt.Sprintf("capability %q track record: %.0f%% of claimed proofs verified (%d/%d)", capability, r.Precision*100, r.Confirmed, r.Claimed))
+		}
+	}
 	proposals, err := e.reason.Propose(ctx, flowID, facts, hints)
 	if err != nil {
 		return err
@@ -239,7 +249,7 @@ func (e *Engine) reasonOnce(ctx context.Context, flowID int64) error {
 			continue
 		}
 		if _, err := e.board.AddIntent(ctx, Intent{
-			FlowID: flowID, Hypothesis: p.Hypothesis, CapabilityTag: p.CapabilityTag,
+			FlowID: flowID, Hypothesis: p.Hypothesis, CapabilityTag: p.CapabilityTag, Target: p.Target,
 		}, p.SourceFactIDs); err != nil {
 			return err
 		}
@@ -285,6 +295,10 @@ func (e *Engine) runIntent(ctx context.Context, flowID int64, intent Intent, w W
 			continue
 		}
 		verified, digest, conf := e.verify.Verify(ctx, c)
+		// H3: the verdict is the ground-truth label for the worker's claim.
+		if lerr := e.board.RecordLabel(ctx, w.Capability(), c.GoalProof, verified, conf); lerr != nil {
+			e.log.WithError(lerr).Warn("blackboard: failed to record label")
+		}
 		kind := KindFact
 		if c.GoalProof && verified {
 			kind = KindGoal

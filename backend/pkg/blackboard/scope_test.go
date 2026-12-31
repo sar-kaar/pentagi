@@ -7,11 +7,11 @@ import (
 
 func TestConfigScopeAllowed(t *testing.T) {
 	tests := []struct {
-		name  string
-		allow []string
-		deny  []string
+		name   string
+		allow  []string
+		deny   []string
 		target string
-		want  bool
+		want   bool
 		reason string
 	}{
 		{name: "exact allow", allow: []string{"App.Example.com."}, target: "app.example.com", want: true},
