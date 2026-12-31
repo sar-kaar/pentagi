@@ -251,6 +251,14 @@ func (s *Store) ListFacts(ctx context.Context, flowID int64) ([]Fact, error) {
 	return out, rows.Err()
 }
 
+// AddHint writes a free-text hint for a flow (e.g. a patch diff pattern the
+// variant hunter should look for). Hints are fed to the reasoner each cycle.
+func (s *Store) AddHint(ctx context.Context, flowID int64, content string) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO bb_hints (flow_id, content) VALUES ($1, $2)`, flowID, content)
+	return err
+}
+
 // ListHints returns all hints for a flow, oldest first.
 func (s *Store) ListHints(ctx context.Context, flowID int64) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx,

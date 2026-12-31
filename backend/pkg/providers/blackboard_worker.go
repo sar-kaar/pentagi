@@ -50,8 +50,12 @@ func (fp *flowProvider) RunWorkerIntent(
 	if err != nil {
 		return WorkerFinding{}, fmt.Errorf("worker (%s) handler: %w", capability, err)
 	}
+	question := buildWorkerQuestion(hypothesis, target)
+	if strings.EqualFold(capability, CapabilityVariant) {
+		question = buildVariantQuestion(hypothesis, target, nil)
+	}
 	action := tools.PentesterAction{
-		Question: buildWorkerQuestion(hypothesis, target),
+		Question: question,
 		Message:  "blackboard worker: " + strings.TrimSpace(hypothesis),
 	}
 	args, err := json.Marshal(action)

@@ -10,6 +10,8 @@ import (
 	"pentagi/pkg/blackboard"
 	"pentagi/pkg/providers"
 	"pentagi/pkg/tools"
+
+	"github.com/sirupsen/logrus"
 )
 
 // This file wires the blackboard state-space engine (pkg/blackboard) to PentAGI's
@@ -192,16 +194,20 @@ func (fw *flowWorker) startShadowEngine(originTarget, goal string) {
 	}
 	reasoner := &llmReasoner{provider: fw.flowCtx.Provider, goal: goal, log: log}
 	_ = steps // steps retained for the recon worker's command lookup; planning is now LLM-driven
-	var engineWorker blackboard.Worker = &shadowWorker{capability: "recon", run: runner, byHypo: byHypo}
+	engineWorkers := []blackboard.Worker{&shadowWorker{capability: "recon", run: runner, byHypo: byHypo}}
 	if strings.EqualFold(strings.TrimSpace(os.Getenv("PENTAGI_ENGINE_WORKER")), "pentester") {
-		// Opt-in live agent worker: runs the real pentester on each intent.
-		engineWorker = &pentesterWorker{capability: "recon", provider: fw.flowCtx.Provider}
-		log.Info("blackboard engine: using pentester agent worker")
+		// Opt-in live agent workers: one per capability the planner emits, each
+		// backed by the real agent (prompt varies by capability, incl. variant hunting).
+		engineWorkers = nil
+		for _, cap := range []string{"recon", "exploit", "coder", providers.CapabilityVariant} {
+			engineWorkers = append(engineWorkers, &pentesterWorker{capability: cap, provider: fw.flowCtx.Provider})
+		}
+		log.Info("blackboard engine: using agent workers (recon/exploit/coder/variant)")
 	}
 	verifier := blackboard.NewVerifier(runner)
 
 	engine := blackboard.NewEngine(store, scope, reasoner, verifier,
-		[]blackboard.Worker{engineWorker},
+		engineWorkers,
 		blackboard.EngineConfig{WorkerID: "shadow", MaxCycles: 32}, log)
 	sweeper := blackboard.NewSweeper(store, 15*time.Second, 2*time.Minute, log)
 
@@ -216,6 +222,7 @@ func (fw *flowWorker) startShadowEngine(originTarget, goal string) {
 			log.WithError(err).Warn("blackboard engine: bootstrap failed")
 			return
 		}
+		seedPatchHint(fw.ctx, store, fw.flowCtx.FlowID, runner, log)
 		reached, err := engine.Run(fw.ctx, fw.flowCtx.FlowID)
 		if err != nil {
 			if fw.ctx.Err() == nil {
@@ -225,6 +232,33 @@ func (fw *flowWorker) startShadowEngine(originTarget, goal string) {
 		}
 		log.WithField("goal_reached", reached).Info("blackboard engine: shadow run finished")
 	}()
+}
+
+// seedPatchHint feeds the variant hunter: when PENTAGI_ENGINE_PATCH_DIFF names a
+// unified-diff file ON the Kali host, it reads the diff via host-exec, extracts
+// the pre-patch (vulnerable) lines, and adds them to the board as a hint so the
+// planner proposes variant-hunting intents. No-op when the env var is unset.
+func seedPatchHint(ctx context.Context, store *blackboard.Store, flowID int64, run blackboard.Runner, log logrus.FieldLogger) {
+	path := strings.TrimSpace(os.Getenv("PENTAGI_ENGINE_PATCH_DIFF"))
+	if path == "" {
+		return
+	}
+	res := run(ctx, "cat "+shellQuote(path))
+	if res.Err != nil || strings.TrimSpace(res.Stdout) == "" {
+		log.WithField("path", path).Warn("blackboard engine: could not read patch diff; variant seed skipped")
+		return
+	}
+	pattern := providers.ExtractPatchPattern(res.Stdout, 20)
+	if len(pattern) == 0 {
+		return
+	}
+	hint := "PATCHED WEAKNESS - hunt incomplete fix and sibling variants of this removed (pre-patch) code:\n" +
+		strings.Join(pattern, "\n")
+	if err := store.AddHint(ctx, flowID, hint); err != nil {
+		log.WithError(err).Warn("blackboard engine: failed to seed patch hint")
+		return
+	}
+	log.WithField("pattern_lines", len(pattern)).Info("blackboard engine: seeded patch variant hint")
 }
 
 // llmReasoner is the Phase-3 planner: it asks the PentAGI provider to turn the
